@@ -16,3 +16,7 @@ analyze path:
 # Remove cached bytecode
 clean:
     find . -name "__pycache__" -not -path "./.venv/*" -exec rm -rf {} +
+
+# Verify Python enums, Swift enums and DB catalog tables agree
+check-enums:
+    {{python}} scripts/check_enums.py

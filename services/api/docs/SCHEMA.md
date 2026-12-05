@@ -377,3 +377,21 @@ SELECT apply_work_template(
 | `007_add_genre.sql` | genre tree; piece.genre_id FK; genre_descendants() |
 | `008_add_work_template.sql` | part.instrument_id FK; work_template + apply_work_template() |
 | `009_library_cleanup.sql` | work_artist; credit; drop work.genre, work.catalog_number, artist.genre |
+
+---
+
+## Enum Catalogs
+
+Enum-like values (section types, roles, source types, …) live in small catalog tables
+(`code` PK, `label`, `sort_order`) in the `music` schema, and the columns that use them are
+foreign keys to `code` (migration 011). Catalogs: `artist_type`, `work_type`, `work_artist_role`,
+`source_type`, `section_type`, `part_role`, `transformation_type`, `narrative_function`,
+`processing`, `layer_type`, `pattern_type`, `harmonic_function`, `difficulty_level`.
+
+**Adding a value:**
+
+1. `INSERT INTO <catalog> (code, label, sort_order) VALUES (...)` in a new migration.
+2. Add the case to the Python enum and the Swift enum.
+3. Run `just check-enums` (from `services/api`) — it fails if the two enums and the DB disagree.
+
+The registry mapping each catalog to its Python and Swift enum is `src/core/catalog.py`.
