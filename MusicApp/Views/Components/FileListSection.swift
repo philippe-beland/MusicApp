@@ -182,13 +182,14 @@ private struct ScoreReaderView: View {
     @State private var piece: Piece
     @State private var file: File
     /// Instrument chosen when the reader was opened; kept across pieces.
-    private let instrument: String?
+    /// `nil` means the full score (a PDF not tied to one instrument).
+    private let instrumentId: UUID?
     @State private var startAtEnd = false
 
     init(piece: Piece, file: File, work: Work, onDone: @escaping () -> Void) {
         self.work = work
         self.onDone = onDone
-        self.instrument = file.instrumentName?.lowercased()
+        self.instrumentId = file.instrumentId
         _piece = State(initialValue: piece)
         _file = State(initialValue: file)
     }
@@ -260,11 +261,10 @@ private struct ScoreReaderView: View {
         }
     }
 
-    /// The PDF in `piece` for the reader's instrument (or its first PDF if no instrument is known).
+    /// The PDF in `piece` for the reader's instrument — or the full score when the reader was opened on one.
     private func matchingPDF(in piece: Piece) -> File? {
         let pdfs = (piece.files ?? []).filter { $0.sourceType == .pdfScore && $0.storageURL != nil }
-        guard let instrument else { return pdfs.first }
-        return pdfs.first(where: { $0.instrumentName?.lowercased() == instrument })
+        return pdfs.first(where: { $0.instrumentId == instrumentId })
     }
 
     private func go(to target: (piece: Piece, file: File)?, startAtEnd: Bool) {

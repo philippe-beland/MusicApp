@@ -10,7 +10,6 @@ from src.core.models.metadata.genres import Genre
 from src.core.models.music_elements.instrument import Instrument
 from src.core.models.structure.sub_part import SubPart
 from src.core.models.structure.section import Section
-from src.music_elements.instrument_matching import find_instrument_by_name
 
 
 class SourceType(StrEnum):
@@ -80,17 +79,23 @@ class File(BaseModel):
             "id": str(self.id),
             "piece_id": str(self.piece_id),
             "source_type": self.source_type.value,
+            "instrument_id": (
+                str(self.instrument.id) if self.instrument and self.instrument.id else None
+            ),
             "storage_url": self.storage_url,
             "is_primary": self.is_primary,
         }
 
     @classmethod
     def from_db(cls, record: dict) -> "File":
+        # PostgREST embeds the joined instrument as a nested dict when using
+        # select("*, instrument(*)"); otherwise instrument stays None.
+        instr_data = record.get("instrument")
         return cls(
             id=UUID(record["id"]),
             piece_id=UUID(record["piece_id"]),
             source_type=SourceType(record["source_type"]),
-            instrument=find_instrument_by_name(record.get("instrument")),
+            instrument=Instrument.from_db(instr_data) if isinstance(instr_data, dict) else None,
             storage_url=record.get("storage_url"),
             is_primary=record.get("is_primary", False),
         )

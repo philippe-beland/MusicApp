@@ -19,14 +19,9 @@ struct File: Identifiable, Hashable, Codable {
     var storageURL: URL?
     var isPrimary: Bool = false
 
-    /// Extract instrument name from the filename (last segment after splitting by "-").
-    var instrumentName: String? {
-        guard let url = storageURL else { return nil }
-        let filename = url.deletingPathExtension().lastPathComponent
-        let parts = filename.split(separator: "-").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard parts.count > 1 else { return nil }
-        return parts.last?
-            .replacingOccurrences(of: "_", with: " ")
-            .trimmingCharacters(in: .whitespaces)
-    }
+    var instrumentId: UUID?
+    /// Joined from `instrument(*)`; nil for files that aren't tied to one instrument (audio, full scores).
+    var instrument: Instrument?
+
+    var instrumentName: String? { instrument?.name }
 }

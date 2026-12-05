@@ -35,6 +35,6 @@ def load_sub_parts(sb: Client, piece: Piece) -> list[SubPart]:
 
 def load_files(sb: Client, piece: Piece) -> list[File]:
     rows: list[Any] = (
-        sb.table("file").select("*").eq("piece_id", str(piece.id)).execute()
+        sb.table("file").select("*, instrument(*, instrument_family(name))").eq("piece_id", str(piece.id)).execute()
     ).data
     return [File.from_db(r) for r in rows]

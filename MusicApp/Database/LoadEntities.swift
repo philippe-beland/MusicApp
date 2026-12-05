@@ -77,6 +77,8 @@ struct FileRow: Codable, Sendable {
     let id: UUID
     let piece_id: UUID?
     let source_type: String
+    let instrument_id: UUID?
+    let instrument: Instrument?
     let storage_url: String?
     let is_primary: Bool?
 }
@@ -130,7 +132,9 @@ extension FileRow {
             pieceId: piece_id,
             sourceType: SourceType(rawValue: source_type) ?? .audio,
             storageURL: storage_url.flatMap { URL(string: $0) },
-            isPrimary: is_primary ?? false
+            isPrimary: is_primary ?? false,
+            instrumentId: instrument_id,
+            instrument: instrument
         )
     }
 }
@@ -260,7 +264,7 @@ func fetchWorksWithPieces() async throws -> [Work] {
     let fileRows: [FileRow] = try await supabase
         .schema("music")
         .from("file")
-        .select()
+        .select("*, instrument(*, instrument_family(*))")
         .execute()
         .value
 
