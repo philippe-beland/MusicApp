@@ -56,8 +56,8 @@ struct Section: Identifiable, Hashable, Codable {
 
     var startMeasure: Int?
     var endMeasure: Int?
-    var startTimeMs: Double?
-    var endTimeMs: Double?
+    var startTimeMs: Int?
+    var endTimeMs: Int?
 
     var keyContext: String?
     var timeSignature: String?

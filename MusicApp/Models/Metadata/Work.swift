@@ -12,6 +12,11 @@ enum WorkType: String, CaseIterable, Codable {
 struct Work: Identifiable, Hashable, Codable {
     let id: UUID
 
+    // External IDs
+    var mbid: String?
+    var spotifyId: String?
+    var qobuzId: String?
+
     /// Artists linked via `work_artist` (composer, performer, …).
     var artists: [WorkArtist] = []
 
@@ -26,7 +31,8 @@ struct Work: Identifiable, Hashable, Codable {
     var opus: String?
     var premiereDate: Date?
     var premiereLocation: String?
-    var catalogue: String?
+    /// Scholar catalogue: 'BWV 1007', 'K. 550', 'D. 960'.
+    var catalogueNumber: String?
     
     // Film Metadata
     var filmTitle: String?

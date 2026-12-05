@@ -130,6 +130,7 @@ struct FileListSection: View {
         case .guitarPro: "guitars"
         case .midi: "pianokeys"
         case .video: "film"
+        case .artwork: "photo"
         }
     }
 
@@ -164,6 +165,7 @@ struct FileListSection: View {
         case .guitarPro: return "Guitar Pro"
         case .midi: return "MIDI"
         case .video: return "Video"
+        case .artwork: return "Artwork"
         }
     }
 }

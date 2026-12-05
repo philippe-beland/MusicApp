@@ -50,8 +50,8 @@ struct ArtistDetailView: View {
     }
 
     private var lifespan: String? {
-        let begin = artist.beginDate.map { Self.yearFormatter.string(from: $0) }
-        let end = artist.endDate.map { Self.yearFormatter.string(from: $0) }
+        let begin = artist.birthDate.map { Self.yearFormatter.string(from: $0) }
+        let end = artist.deathDate.map { Self.yearFormatter.string(from: $0) }
         switch (begin, end) {
         case let (b?, e?): return "\(b)–\(e)"
         case let (b?, nil): return b
@@ -297,14 +297,13 @@ struct ArtistDetailView: View {
         editError = nil
         Task {
             do {
-                try await dataProvider.saveArtist(Artist(
-                    id: artist.id, name: dName.trimmed, sortName: dName.trimmed,
-                    type: dType, aliases: artist.aliases,
-                    country: dCountry.trimmedOrNil,
-                    beginDate: artist.beginDate, endDate: artist.endDate,
-                    members: dMembers.map(\.trimmed).filter { !$0.isEmpty },
-                    notes: dNotes.trimmedOrNil
-                ))
+                var updated = artist
+                updated.name = dName.trimmed
+                updated.type = dType
+                updated.country = dCountry.trimmedOrNil
+                updated.members = dMembers.map(\.trimmed).filter { !$0.isEmpty }
+                updated.notes = dNotes.trimmedOrNil
+                try await dataProvider.saveArtist(updated)
                 isEditing = false
             } catch {
                 editError = error.localizedDescription

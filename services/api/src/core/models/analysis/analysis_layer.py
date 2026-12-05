@@ -32,6 +32,7 @@ class AnalysisLayer(BaseModel):
     label: Optional[str] = None
     created_by: Optional[str] = None
     layer_type: Optional[LayerType] = None
+    is_canonical: bool = False  # the "official" reference layer
     notes: Optional[str] = None
 
     @property
@@ -45,6 +46,7 @@ class AnalysisLayer(BaseModel):
             "label": self.label,
             "created_by": self.created_by,
             "layer_type": self.layer_type.value if self.layer_type else None,
+            "is_canonical": self.is_canonical,
             "notes": self.notes,
         }
 
@@ -58,5 +60,6 @@ class AnalysisLayer(BaseModel):
             layer_type=(
                 LayerType(record["layer_type"]) if record.get("layer_type") else None
             ),
+            is_canonical=record.get("is_canonical", False),
             notes=record.get("notes"),
         )

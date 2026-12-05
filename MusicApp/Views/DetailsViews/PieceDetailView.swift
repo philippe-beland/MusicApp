@@ -506,13 +506,13 @@ struct SectionRowView: View {
                 // Time range (tap to seek)
                 if let start = section.startTimeMs {
                     Button {
-                        let seekMs = max(0, start - 2000)
+                        let seekMs = Double(max(0, start - 2000))
                         onSeek?(seekMs)
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "play.circle")
                                 .font(.system(size: 11))
-                            Text(timeString(start) + (section.endTimeMs.map { " – " + timeString($0) } ?? ""))
+                            Text(timeString(Double(start)) + (section.endTimeMs.map { " – " + timeString(Double($0)) } ?? ""))
                                 .font(.mono(10))
                         }
                         .foregroundStyle(Theme.secondaryText)

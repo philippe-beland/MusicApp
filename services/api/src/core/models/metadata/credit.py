@@ -1,11 +1,10 @@
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-if TYPE_CHECKING:
-    from src.core.models.metadata.artist import Artist
-    from src.core.models.music_elements.instrument import Instrument
+from src.core.models.metadata.artist import Artist
+from src.core.models.music_elements.instrument import Instrument
 
 
 class Credit(BaseModel):
@@ -26,8 +25,8 @@ class Credit(BaseModel):
     order_index: int = 0
 
     # Transient — populated via join.
-    artist: Optional["Artist"] = Field(default=None, exclude=True)
-    instrument: Optional["Instrument"] = Field(default=None, exclude=True)
+    artist: Optional[Artist] = Field(default=None, exclude=True)
+    instrument: Optional[Instrument] = Field(default=None, exclude=True)
 
     def __str__(self) -> str:
         who = (self.artist.name if self.artist else None) or self.name or "?"

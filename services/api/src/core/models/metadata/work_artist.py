@@ -1,11 +1,10 @@
 from enum import StrEnum
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-if TYPE_CHECKING:
-    from src.core.models.metadata.artist import Artist
+from src.core.models.metadata.artist import Artist
 
 
 class WorkArtistRole(StrEnum):
@@ -26,7 +25,7 @@ class WorkArtist(BaseModel):
     order_index: int = 0
 
     # Transient — populated via join when loading.
-    artist: Optional["Artist"] = Field(default=None, exclude=True)
+    artist: Optional[Artist] = Field(default=None, exclude=True)
 
     def __str__(self) -> str:
         name = self.artist.name if self.artist else str(self.artist_id)

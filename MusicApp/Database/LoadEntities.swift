@@ -3,23 +3,17 @@ import Supabase
 
 // MARK: - Database Row DTOs (match SQL schema exactly)
 
-struct ArtistRow: Codable, Sendable {
-    let id: UUID
-    let name: String
-    let type: String?
-    let birth_date: String?
-    let death_date: String?
-    let country: String?
-    let members: [String]?
-}
-
 struct WorkRow: Codable, Sendable {
     let id: UUID
+    let mbid: String?
+    let spotify_id: String?
+    let qobuz_id: String?
     let title: String
     let work_type: String?
     let country: String?
     let release_date: String?
     let opus: String?
+    let catalogue_number: String?
     let premiere_date: String?
     let premiere_location: String?
     let film_title: String?
@@ -35,7 +29,7 @@ struct WorkRow: Codable, Sendable {
 struct WorkArtistRow: Codable, Sendable {
     let id: UUID
     let work_id: UUID
-    let artist: ArtistRow?
+    let artist: Artist?
     let role: String
     let order_index: Int?
 }
@@ -50,6 +44,11 @@ struct GenreRow: Codable, Sendable {
 struct PieceRow: Codable, Sendable {
     let id: UUID
     let work_id: UUID?
+    let mbid: String?
+    let spotify_id: String?
+    let qobuz_id: String?
+    let isrc: String?
+    let contributors: AnyJSON?
     let title: String?
     let piece_number: Int?
     let language: String?
@@ -78,7 +77,6 @@ struct FileRow: Codable, Sendable {
     let id: UUID
     let piece_id: UUID?
     let source_type: String
-    let file_path: String?
     let storage_url: String?
     let is_primary: Bool?
 }
@@ -102,26 +100,9 @@ struct SectionRow: Codable, Sendable {
 
 // MARK: - Row → Model Mapping
 
-extension ArtistRow {
-    func toArtist() -> Artist {
-        Artist(
-            id: id,
-            name: name,
-            sortName: name,
-            type: ArtistType(rawValue: type ?? "") ?? .person,
-            aliases: nil,
-            country: country,
-            beginDate: nil,
-            endDate: nil,
-            members: members ?? [],
-            notes: nil
-        )
-    }
-}
-
 extension WorkArtistRow {
     func toWorkArtist() -> WorkArtist? {
-        guard let artist = artist?.toArtist() else { return nil }
+        guard let artist else { return nil }
         return WorkArtist(
             id: id,
             artist: artist,
@@ -148,7 +129,6 @@ extension FileRow {
             id: id,
             pieceId: piece_id,
             sourceType: SourceType(rawValue: source_type) ?? .audio,
-            filePath: file_path,
             storageURL: storage_url.flatMap { URL(string: $0) },
             isPrimary: is_primary ?? false
         )
@@ -165,8 +145,8 @@ extension SectionRow {
             sectionType: SectionType(rawValue: section_type ?? "") ?? .other,
             startMeasure: start_measure,
             endMeasure: end_measure,
-            startTimeMs: start_time_ms.map { Double($0) },
-            endTimeMs: end_time_ms.map { Double($0) },
+            startTimeMs: start_time_ms,
+            endTimeMs: end_time_ms,
             keyContext: key_context,
             timeSignature: time_signature,
             tempoBPM: tempo_bpm,
@@ -178,18 +158,21 @@ extension SectionRow {
 }
 
 extension PieceRow {
-    func toPiece(files: [File] = [], sections: [Section] = [], genre: Genre? = nil, genreName: String? = nil) -> Piece {
+    func toPiece(files: [File] = [], sections: [Section] = [], credits: [Credit] = [], genre: Genre? = nil, genreName: String? = nil) -> Piece {
         Piece(
             id: id,
-            Work: nil,
+            work: nil,
+            mbid: mbid,
+            spotifyId: spotify_id,
+            qobuzId: qobuz_id,
+            isrc: isrc,
             title: title ?? "Untitled",
             pieceNumber: piece_number,
             language: language,
             composer: composer,
-            lyricist: nil,
             librettist: librettist,
             copyright: copyright,
-            contributors: nil,
+            contributors: contributors?.asStringListDictionary,
             keySignature: key_signature,
             modalFlavor: modal_flavor,
             timeSignature: time_signature,
@@ -209,32 +192,29 @@ extension PieceRow {
             analyzed: analyzed ?? false,
             played: played ?? false,
             sections: sections.isEmpty ? nil : sections,
-            files: files.isEmpty ? nil : files
+            files: files.isEmpty ? nil : files,
+            credits: credits.isEmpty ? nil : credits
         )
     }
 }
 
 extension WorkRow {
-    private static let dateFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        f.locale = Locale(identifier: "en_US_POSIX")
-        return f
-    }()
-
     func toWork(pieces: [Piece], artists: [WorkArtist]) -> Work {
         Work(
             id: id,
+            mbid: mbid,
+            spotifyId: spotify_id,
+            qobuzId: qobuz_id,
             artists: artists,
             title: title,
             workType: WorkType(rawValue: work_type ?? "") ?? .other,
             country: country,
-            releaseDate: release_date.flatMap { Self.dateFormatter.date(from: $0) },
+            releaseDate: DBDate.parse(release_date),
             artworkURL: artwork_url.flatMap { URL(string: $0) },
             opus: opus,
-            premiereDate: nil,
+            premiereDate: DBDate.parse(premiere_date),
             premiereLocation: premiere_location,
-            catalogue: nil,
+            catalogueNumber: catalogue_number,
             filmTitle: film_title,
             director: director,
             awards: awards ?? [],
@@ -250,13 +230,13 @@ extension WorkRow {
 // MARK: - Fetch Functions
 
 func fetchArtists() async throws -> [Artist] {
-    let rows: [ArtistRow] = try await supabase
+    let artists: [Artist] = try await supabase
         .schema("music")
         .from("artist")
         .select()
         .execute()
         .value
-    return rows.map { $0.toArtist() }
+    return artists
 }
 
 func fetchWorksWithPieces() async throws -> [Work] {
@@ -300,6 +280,14 @@ func fetchWorksWithPieces() async throws -> [Work] {
         .execute()
         .value
 
+    // Fetch credits with their embedded artist and instrument
+    let credits: [Credit] = try await supabase
+        .schema("music")
+        .from("credit")
+        .select("*, artist(*), instrument(*, instrument_family(*))")
+        .execute()
+        .value
+
     // Fetch the genre hierarchy for resolving piece genres
     let genreRows: [GenreRow] = try await supabase
         .schema("music")
@@ -309,6 +297,8 @@ func fetchWorksWithPieces() async throws -> [Work] {
         .value
 
     let genresById = Dictionary(uniqueKeysWithValues: genreRows.map { ($0.id, $0) })
+
+    let creditsByPiece = Dictionary(grouping: credits, by: { $0.pieceId })
 
     // Group files by piece_id
     let filesByPiece = Dictionary(grouping: fileRows, by: { $0.piece_id })
@@ -334,7 +324,8 @@ func fetchWorksWithPieces() async throws -> [Work] {
                 let files = (filesByPiece[pieceRow.id] ?? []).map { $0.toFile() }
                 let sections = sectionsByPiece[pieceRow.id] ?? []
                 let (genre, genreName) = resolveGenre(pieceRow.genre_id, in: genresById)
-                return pieceRow.toPiece(files: files, sections: sections, genre: genre, genreName: genreName)
+                let credits = (creditsByPiece[pieceRow.id] ?? []).sorted { $0.orderIndex < $1.orderIndex }
+                return pieceRow.toPiece(files: files, sections: sections, credits: credits, genre: genre, genreName: genreName)
             }
         let artists = (artistsByWork[row.id] ?? []).sorted { $0.orderIndex < $1.orderIndex }
         return row.toWork(pieces: pieces, artists: artists)
@@ -538,3 +529,29 @@ func insertPiece(_ piece: PieceInsert) async throws {
         .execute()
 }
 
+
+func fetchAnalysisLayers(pieceId: UUID) async throws -> [AnalysisLayer] {
+    try await supabase
+        .schema("music")
+        .from("analysis_layer")
+        .select()
+        .eq("piece_id", value: pieceId)
+        .execute()
+        .value
+}
+
+extension AnyJSON {
+    /// `{"role": ["name", …]}` → `[String: [String]]`; nil if the JSON has any other shape.
+    var asStringListDictionary: [String: [String]]? {
+        guard case .object(let object) = self else { return nil }
+        var result: [String: [String]] = [:]
+        for (key, value) in object {
+            guard case .array(let items) = value else { return nil }
+            result[key] = items.compactMap { item in
+                if case .string(let s) = item { return s }
+                return nil
+            }
+        }
+        return result
+    }
+}

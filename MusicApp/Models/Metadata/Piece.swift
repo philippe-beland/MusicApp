@@ -2,16 +2,22 @@ import Foundation
 
 struct Piece: Identifiable, Hashable, Codable {
     let id: UUID
-    var Work: Work?
+    var work: Work?
+
+    // External IDs
+    var mbid: String?
+    var spotifyId: String?
+    var qobuzId: String?
+    var isrc: String?
     
     var title: String
     var pieceNumber: Int?
     var language: String?
     var composer: String?
-    var lyricist: String?
     var librettist: String?
     var copyright: String?
-    var contributors: [String]?
+    /// Role → names (JSONB), e.g. `["lyricist": ["…"]]`.
+    var contributors: [String: [String]]?
     
     var keySignature: String?
     var modalFlavor: String?
@@ -41,5 +47,6 @@ struct Piece: Identifiable, Hashable, Codable {
     //var parts: [Part]?
     var sections: [Section]?
     var files: [File]?
+    var credits: [Credit]?
 
 }
