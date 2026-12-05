@@ -7,6 +7,7 @@ struct LibraryView: View {
     @State private var expandedGenre: Genre?
     @State private var showingFilters = false
     @State private var showingNewArtist = false
+    @State private var showingImport = false
     @State private var showingSettings = false
 
     private var isSearching: Bool { !searchText.isEmpty }
@@ -89,6 +90,9 @@ struct LibraryView: View {
             .sheet(isPresented: $showingSettings) {
                 SettingsView()
             }
+            .sheet(isPresented: $showingImport) {
+                ImportView()
+            }
         }
     }
 
@@ -110,6 +114,11 @@ struct LibraryView: View {
                         showingNewArtist = true
                     } label: {
                         Label("New Artist", systemImage: "person.badge.plus")
+                    }
+                    Button {
+                        showingImport = true
+                    } label: {
+                        Label("Import Files", systemImage: "square.and.arrow.down")
                     }
                     Button {
                         withAnimation { showingFilters.toggle() }

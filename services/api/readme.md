@@ -203,6 +203,24 @@ Key design: **`Guitar` is the instrument** — `acoustic`, `electric`, `classica
 
 ---
 
+## Parse service (used by the Swift app)
+
+The Swift app owns the import pipeline (filename matching, find-or-create, Bunny upload, saving). This service only parses what Swift can't: MusicXML, MuseScore (`.mscz`) and MIDI. It never touches Supabase or Bunny.
+
+```bash
+just serve                          # local: uvicorn on :8000
+docker build -t musicapp-parse .    # hosted: image includes the MuseScore CLI
+```
+
+| Endpoint | Description |
+|---|---|
+| `GET /health` | liveness check |
+| `POST /parse` | multipart `file` → JSON: title, composer, key/time signature, tempo, duration, parts, rehearsal-mark sections |
+
+Set `PARSE_API_KEY` to require an `X-API-Key` header. In the app, set `parseServiceURL` / `parseServiceKey` in `Secrets.swift` (template: `Secrets.swift.example`).
+
+---
+
 ## Supported File Types
 
 | Extension | SourceType |

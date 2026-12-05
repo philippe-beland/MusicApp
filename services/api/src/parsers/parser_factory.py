@@ -1,6 +1,7 @@
 from src.core.models.metadata.file import SourceType
 from src.parsers.audio import AudioParser
 from src.parsers.base_parser import BaseParser
+from src.parsers.midi import MidiParser
 from src.parsers.musescore import MuseScoreParser
 from src.parsers.musicxml import MusicXMLParser
 from src.parsers.pdf import SheetPDFParser
@@ -12,6 +13,7 @@ class ParserFactory:
     _EXTENSION_MAP: dict[SourceType, type[BaseParser]] = {
         SourceType.MUSICXML: MusicXMLParser,
         SourceType.MUSESCORE: MuseScoreParser,
+        SourceType.MIDI: MidiParser,
         SourceType.AUDIO: AudioParser,
         SourceType.PDF_SCORE: SheetPDFParser,
     }

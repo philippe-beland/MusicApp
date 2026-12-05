@@ -77,6 +77,7 @@ struct PieceUpdate: Codable, Sendable {
     var composer: String?
     var librettist: String?
     var copyright: String?
+    var isrc: String?
     var key_signature: String?
     var modal_flavor: String?
     var time_signature: String?

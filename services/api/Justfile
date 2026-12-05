@@ -13,6 +13,10 @@ load path:
 analyze path:
     {{python}} analyze.py "{{path}}"
 
+# Run the parse-only HTTP service used by the Swift app (PARSE_API_KEY optional)
+serve:
+    {{python}} -m uvicorn server:app --host 0.0.0.0 --port 8000 --reload
+
 # Remove cached bytecode
 clean:
     find . -name "__pycache__" -not -path "./.venv/*" -exec rm -rf {} +
