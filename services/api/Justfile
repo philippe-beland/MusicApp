@@ -1,0 +1,18 @@
+python := ".venv/bin/python3"
+
+# Create the venv and install dependencies
+install:
+    python3.13 -m venv .venv
+    {{python}} -m pip install -r requirements.txt
+
+# Parse a file or folder and load it into the database
+load path:
+    {{python}} main.py "{{path}}"
+
+# Open a MusicXML file and print a music21 analysis summary
+analyze path:
+    {{python}} analyze.py "{{path}}"
+
+# Remove cached bytecode
+clean:
+    find . -name "__pycache__" -not -path "./.venv/*" -exec rm -rf {} +
