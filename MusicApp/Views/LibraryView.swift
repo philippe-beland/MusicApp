@@ -92,6 +92,7 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showingImport) {
                 ImportView()
+                    .environment(dataProvider)
             }
         }
     }
