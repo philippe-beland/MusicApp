@@ -6,9 +6,13 @@ import logging
 import os
 import sys
 
-from supabase import Client, create_client
+from supabase import Client, ClientOptions, create_client
 
 logger = logging.getLogger(__name__)
+
+# All library/analysis tables live in the `music` Postgres schema
+# (the Swift app uses the same one; `discover` holds the Discover tables).
+DB_SCHEMA = "music"
 
 
 def get_supabase() -> Client:
@@ -16,7 +20,7 @@ def get_supabase() -> Client:
     key = os.environ.get("SUPABASE_KEY")
     if not url or not key:
         sys.exit("ERROR: SUPABASE_URL and SUPABASE_KEY must be set in .env")
-    return create_client(url, key)
+    return create_client(url, key, options=ClientOptions(schema=DB_SCHEMA))
 
 
 def upsert_one(sb: Client, table: str, data: dict, conflict_column: str) -> dict:
