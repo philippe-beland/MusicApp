@@ -21,56 +21,80 @@ from src.core.models.metadata.work import Work
 from src.core.models.metadata.work_artist import WorkArtist
 from src.core.models.structure.part_section import PartSection
 from src.core.models.structure.section import Section
-from db.repository.helper_functions import load_files, load_sub_parts
+from src.core.models.metadata.file import File
+from src.core.models.structure.part import Part
+from src.core.models.structure.sub_part import SubPart
 
 logger = logging.getLogger(__name__)
 
 
+def _select(
+    sb: Client,
+    table: str,
+    columns: str = "*",
+    order: Optional[str] = None,
+    **eq: Any,
+) -> list[Any]:
+    """`SELECT columns FROM table WHERE col = value [AND …] [ORDER BY order]`; returns the rows."""
+    query = sb.table(table).select(columns)
+    for column, value in eq.items():
+        query = query.eq(column, str(value))
+    if order:
+        query = query.order(order)
+    return query.execute().data  # type: ignore[return-value]
+
+
+def _select_one(sb: Client, table: str, columns: str = "*", **eq: Any) -> Optional[dict]:
+    """First matching row, or None."""
+    query = sb.table(table).select(columns)
+    for column, value in eq.items():
+        query = query.eq(column, str(value))
+    rows: list[Any] = query.limit(1).execute().data
+    return rows[0] if rows else None
+
+
 def load_work(sb: Client, work_id: UUID) -> Optional[Work]:
     """Load a work with all its artist associations."""
-    rows: list[Any] = (
-        sb.table("work").select("*").eq("id", str(work_id)).limit(1).execute().data
-    )
-    if not rows:
+    record = _select_one(sb, "work", id=work_id)
+    if not record:
         return None
-    work = Work.from_db(rows[0])
-    wa_rows: list[Any] = (
-        sb.table("work_artist")
-        .select("*, artist(*)")
-        .eq("work_id", str(work.id))
-        .order("order_index")
-        .execute()
-        .data
-    )
-    work.artists = [WorkArtist.from_db(r) for r in wa_rows]
+    work = Work.from_db(record)
+    work.artists = [
+        WorkArtist.from_db(r)
+        for r in _select(sb, "work_artist", "*, artist(*)", order="order_index", work_id=work.id)
+    ]
     return work
 
 
 def load_genre(sb: Client, genre_id: UUID) -> Optional[Genre]:
-    rows: list[Any] = sb.table("genre").select("*").eq("id", str(genre_id)).limit(1).execute().data
-    if not rows:
-        return None
-    return Genre.from_db(rows[0])
+    record = _select_one(sb, "genre", id=genre_id)
+    return Genre.from_db(record) if record else None
 
 
 def load_credits(sb: Client, piece: Piece) -> list[Credit]:
-    rows: list[Any] = (
-        sb.table("credit")
-        .select("*, artist(*), instrument(*)")
-        .eq("piece_id", str(piece.id))
-        .order("order_index")
-        .execute()
-        .data
-    )
+    rows = _select(sb, "credit", "*, artist(*), instrument(*)", order="order_index", piece_id=piece.id)
     return [Credit.from_db(r) for r in rows]
+
+
+def load_parts(sb: Client, work: Work) -> list[Part]:
+    """Work-level instrument groups, with their instrument joined."""
+    return [Part.from_db(r) for r in _select(sb, "part", "*, instrument(*)", work_id=work.id)]
+
+
+def load_sub_parts(sb: Client, piece: Piece) -> list[SubPart]:
+    return [SubPart.from_db(r) for r in _select(sb, "sub_part", order="order_index", piece_id=piece.id)]
+
+
+def load_files(sb: Client, piece: Piece) -> list[File]:
+    rows = _select(sb, "file", "*, instrument(*, instrument_family(name))", piece_id=piece.id)
+    return [File.from_db(r) for r in rows]
 
 
 def load_piece(sb: Client, piece_id: UUID) -> Optional[Piece]:
     """Load a piece with its parts and source files."""
-    result = sb.table("piece").select("*").eq("id", str(piece_id)).limit(1).execute()
-    if not result.data:
+    record = _select_one(sb, "piece", id=piece_id)
+    if not record:
         return None
-    record = result.data[0]
 
     piece = Piece.from_db(record)
 
@@ -90,13 +114,7 @@ def load_piece(sb: Client, piece_id: UUID) -> Optional[Piece]:
 
 def load_sections(sb: Client, piece: Piece) -> list[Section]:
     """Load all sections for a piece, with parent references resolved."""
-    rows = (
-        sb.table("section")
-        .select("*")
-        .eq("piece_id", str(piece.id))
-        .order("order_index")
-        .execute()
-    ).data
+    rows = _select(sb, "section", order="order_index", piece_id=piece.id)
 
     # Two-pass: create all sections first, then fix parent_section_id.
     # This avoids ordering assumptions (parent may appear after child in DB).
@@ -113,49 +131,23 @@ def load_sections(sb: Client, piece: Piece) -> list[Section]:
 
 
 def load_analysis_layer(sb: Client, layer_id: UUID) -> Optional[AnalysisLayer]:
-    result = (
-        sb.table("analysis_layer")
-        .select("*")
-        .eq("id", str(layer_id))
-        .limit(1)
-        .execute()
-    )
-    if not result.data:
-        return None
-    record = result.data[0]
-    piece = load_piece(sb, UUID(record["piece_id"]))
-    if not piece:
-        raise ValueError(f"Piece {record['piece_id']} not found for layer {layer_id}")
-    return AnalysisLayer.from_db(record, piece)
+    record = _select_one(sb, "analysis_layer", id=layer_id)
+    return AnalysisLayer.from_db(record) if record else None
 
 
 def load_analysis_layers(sb: Client, piece: Piece) -> list[AnalysisLayer]:
     """Load all analysis layers for a piece."""
-    rows = (
-        sb.table("analysis_layer").select("*").eq("piece_id", str(piece.id)).execute()
-    ).data
-    return [AnalysisLayer.from_db(r, piece) for r in rows]
+    return [AnalysisLayer.from_db(r) for r in _select(sb, "analysis_layer", piece_id=piece.id)]
 
 
 def load_musical_pattern(sb: Client, pattern_id: UUID) -> Optional[MusicalPattern]:
-    result = (
-        sb.table("musical_pattern")
-        .select("*")
-        .eq("id", str(pattern_id))
-        .limit(1)
-        .execute()
-    )
-    if not result.data:
-        return None
-    return MusicalPattern.from_db(result.data[0])
+    record = _select_one(sb, "musical_pattern", id=pattern_id)
+    return MusicalPattern.from_db(record) if record else None
 
 
 def load_part_sections(sb: Client, section: Section) -> list[PartSection]:
     """Load all part sections for a section."""
-    rows = (
-        sb.table("part_section").select("*").eq("section_id", str(section.id)).execute()
-    ).data
-    return [PartSection.from_db(r) for r in rows]
+    return [PartSection.from_db(r) for r in _select(sb, "part_section", section_id=section.id)]
 
 
 def load_chord_annotations(
@@ -164,11 +156,5 @@ def load_chord_annotations(
     layer: Optional[AnalysisLayer] = None,
 ) -> list[ChordAnnotation]:
     """Load all chord annotations for a section, ordered by position."""
-    rows = (
-        sb.table("chord_annotation")
-        .select("*")
-        .eq("section_id", str(section.id))
-        .order("measure_number")
-        .execute()
-    ).data
+    rows = _select(sb, "chord_annotation", order="measure_number", section_id=section.id)
     return [ChordAnnotation.from_db(r) for r in rows]

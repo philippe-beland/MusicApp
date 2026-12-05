@@ -9,6 +9,10 @@ The schema is split into two concerns:
 
 All analysis references score positions via `(measure, beat)`, never by audio timestamp alone.
 
+All tables live in the **`music`** Postgres schema (the Swift app and the Python service both pin to it);
+the Discover feature has its own `discover` schema. Enum-like columns are foreign keys to catalog tables —
+see [Enum Catalogs](#enum-catalogs).
+
 ---
 
 ## Table Map
@@ -16,7 +20,7 @@ All analysis references score positions via `(measure, beat)`, never by audio ti
 ```
 artist ──── work_artist ──── work ──── work_template
                                └── piece ──── credit
-                                      ├── file
+                                      ├── file ── instrument (which part a score PDF is for)
                                       ├── section
                                       │     └── part_section ── musical_pattern
                                       └── sub_part ── part (Work level)
@@ -64,6 +68,8 @@ A musical work: album, symphony, suite, soundtrack, opera. Groups multiple piece
 | `mbid`, `spotify_id`, `qobuz_id` | TEXT | External IDs |
 
 Artists are linked via `work_artist`, not via a direct `artist_id` column.
+
+> `work.year` (INT) also exists in the database but is not used by the Python or Swift models; `release_date` is the source of truth.
 
 
 ### `work_artist`
@@ -127,6 +133,7 @@ Source files attached to a piece. Multiple files per piece are allowed.
 |---|---|---|
 | `piece_id` | UUID FK | |
 | `source_type` | TEXT | `musicxml`, `musescore`, `guitar_pro`, `midi`, `audio`, `pdf_score`, `video`, `artwork` |
+| `instrument_id` | UUID FK | Instrument a score PDF is for (Guitar, Bass Guitar, Drums…); NULL for audio and full scores |
 | `storage_url` | TEXT | Bunny CDN URL |
 | `is_primary` | BOOLEAN | The MusicXML used for all score position references |
 
@@ -294,17 +301,25 @@ An abstract recurring idea — a riff, motif, theme, bass line, etc.
 
 ### `part_section`
 
-One occurrence of a pattern in a specific SubPart × Section cell.
+One occurrence of a pattern in a specific SubPart × Section cell. Several rows per cell are allowed
+(e.g. silence, then melody).
 
 | Column | Notes |
 |---|---|
 | `sub_part_id` | FK to sub_part |
 | `section_id` | FK to section |
+| `analysis_layer_id` | FK to analysis_layer (optional) |
 | `pattern_id` | FK to musical_pattern (optional) |
-| `role` | `melody`, `harmony`, `bass`, `rhythm`, `counter_melody`, `pedal`, `silence`, `other` |
+| `start_measure` / `end_measure` | Position within the section (can be a subset) |
+| `start_beat` / `end_beat` | Beat position |
+| `start_time_ms` / `end_time_ms` | Audio position (optional) |
+| `role` | `melody`, `harmony`, `bass`, `rhythm`, `countermelody`, `texture`, `silence`, `other` |
+| `transformation_type` | `transposition`, `inversion`, `retrograde`, `augmentation`, `diminution`, `variation`, `fragmentation`, `development` — NULL = this *is* the canonical form |
+| `transformation_detail` | JSONB, e.g. `{"interval": 2, "unit": "semitones", "direction": "up"}` |
 | `is_canonical` | True on the first / reference occurrence |
-| `transformation_type` | `exact`, `transposition`, `rhythmic_variation`, etc. |
-| `narrative_function` | `establishment`, `development`, `climax`, `dissolution`, etc. |
+| `narrative_function` | `establishment`, `intensification`, `climax`, `dissolution`, `transition`, `question`, `answer` |
+| `confidence` | 0.0–1.0 (for automatic annotations) |
+| `notes`, `metadata` | Free text / JSONB |
 
 ### `chord_annotation`
 
@@ -324,6 +339,9 @@ Harmonic label at a precise score position.
 | `key_context` | Local key |
 | `harmonic_function` | `tonic`, `dominant`, `subdominant`, `predominant`, `borrowed`, `modal`… |
 | `modal_context` | 'aeolian', 'mixolydian', 'phrygian', 'dorian' |
+| `duration_beats` | Length of the chord in beats (optional) |
+| `confidence` | 0.0–1.0 (for automatic annotations) |
+| `notes`, `metadata` | Free text / JSONB |
 
 ---
 
@@ -370,6 +388,7 @@ SELECT apply_work_template(
 | File | Changes |
 |---|---|
 | `initial_script.sql` | Base schema: artist, work, piece, part, file, section, analysis_layer, chord_annotation |
+| `002_piece_progress_flags.sql` | piece.listened / score_read / transcribed / analyzed / played |
 | `003_revise_analysis_tables.sql` | Drop musical_idea/archetype system; add musical_pattern + part_section |
 | `004_add_instrument.sql` | instrument_family, instrument tables; tuning table + guitar/bass seeds |
 | `005_add_tuning_to_part.sql` | Split part → Work level; create sub_part → Piece level; create_sub_part() |
@@ -377,6 +396,9 @@ SELECT apply_work_template(
 | `007_add_genre.sql` | genre tree; piece.genre_id FK; genre_descendants() |
 | `008_add_work_template.sql` | part.instrument_id FK; work_template + apply_work_template() |
 | `009_library_cleanup.sql` | work_artist; credit; drop work.genre, work.catalog_number, artist.genre |
+| `010_add_rls_policies.sql` | Row-level security policies for the tables added in 006–009 |
+| `011_enum_catalogs.sql` | Catalog tables for every enum; CHECK constraints replaced by foreign keys |
+| `012_file_instrument.sql` | file.instrument_id (backfilled from score PDF filenames) |
 
 ---
 

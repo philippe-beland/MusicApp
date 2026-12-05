@@ -9,6 +9,7 @@ from src.core.models.metadata.artist import Artist
 from src.core.models.metadata.file import File, FileMetadata, SourceType
 from src.core.models.metadata.piece import Piece
 from src.core.models.metadata.work import Work
+from src.core.models.metadata.work_artist import WorkArtist, WorkArtistRole
 from db.client import Client, get_supabase
 from db.matching import find_artist_by_name, find_piece_by_name, find_work_by_name
 from db.repository.save_functions import save_artist, save_file, save_piece, save_work
@@ -179,7 +180,15 @@ def _get_or_create_work(sb, title: str | None, artist: Artist) -> Work:
 
     if not work:
         clean_title = title.split(" - ")[1] if " - " in title else title
-        work = Work(title=clean_title, artist=artist)
+        work = Work(title=clean_title)
+        work.artists.append(
+            WorkArtist(
+                work_id=work.id,
+                artist_id=artist.id,
+                role=WorkArtistRole.COMPOSER,
+                artist=artist,
+            )
+        )
         save_work(sb, work)
     else:
         logger.info(f"Found existing work: {work.title} by {artist.name}")

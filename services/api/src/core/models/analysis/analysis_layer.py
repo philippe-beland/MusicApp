@@ -4,8 +4,6 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-from src.core.models.metadata.piece import Piece
-
 
 class LayerType(StrEnum):
     HUMAN = "human"
@@ -27,17 +25,13 @@ class AnalysisLayer(BaseModel):
     """
 
     id: UUID = Field(default_factory=uuid4)
-    piece: Piece = Field(exclude=True)  # TODO: Change to piece_id only
+    piece_id: UUID
 
     label: Optional[str] = None
     created_by: Optional[str] = None
     layer_type: Optional[LayerType] = None
     is_canonical: bool = False  # the "official" reference layer
     notes: Optional[str] = None
-
-    @property
-    def piece_id(self) -> UUID:
-        return self.piece.id
 
     def to_db(self) -> dict:
         return {
@@ -51,10 +45,10 @@ class AnalysisLayer(BaseModel):
         }
 
     @classmethod
-    def from_db(cls, record: dict, piece: Piece) -> "AnalysisLayer":
+    def from_db(cls, record: dict) -> "AnalysisLayer":
         return cls(
             id=UUID(record["id"]),
-            piece=piece,
+            piece_id=UUID(record["piece_id"]),
             label=record.get("label"),
             created_by=record.get("created_by"),
             layer_type=(

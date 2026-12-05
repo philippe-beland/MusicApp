@@ -162,6 +162,8 @@ struct PartSectionInsert: Codable, Sendable {
     var notes: String?
 }
 
+/// Full edit state of a part section. A `nil` field is written as NULL (so clearing a pattern
+/// link or a note actually clears it), unlike the synthesized encoder which would omit it.
 struct PartSectionUpdate: Codable, Sendable {
     var role: String?
     var start_measure: Int?
@@ -172,6 +174,24 @@ struct PartSectionUpdate: Codable, Sendable {
     var is_canonical: Bool?
     var narrative_function: String?
     var notes: String?
+
+    enum CodingKeys: String, CodingKey {
+        case role, start_measure, end_measure, pattern_id, transformation_type
+        case transformation_detail, is_canonical, narrative_function, notes
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(role, forKey: .role)
+        try c.encode(start_measure, forKey: .start_measure)
+        try c.encode(end_measure, forKey: .end_measure)
+        try c.encode(pattern_id, forKey: .pattern_id)
+        try c.encode(transformation_type, forKey: .transformation_type)
+        try c.encode(transformation_detail, forKey: .transformation_detail)
+        try c.encodeIfPresent(is_canonical, forKey: .is_canonical)
+        try c.encode(narrative_function, forKey: .narrative_function)
+        try c.encode(notes, forKey: .notes)
+    }
 }
 
 struct ChordAnnotationInsert: Codable, Sendable {

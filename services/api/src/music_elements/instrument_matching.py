@@ -14,7 +14,7 @@ import logging
 import os
 from typing import Any, Optional
 
-from supabase import create_client
+from db.client import get_supabase
 
 from src.core.models.music_elements.instrument import Instrument
 from src.core.models.music_elements.instrument_variant import InstrumentVariant
@@ -38,7 +38,7 @@ def _build_registry() -> dict[str, Instrument]:
         return _REGISTRY
 
     try:
-        sb = create_client(url, key)
+        sb = get_supabase()
 
         # ── Instrument registry ──────────────────────────────────────────
         rows: list[Any] = (

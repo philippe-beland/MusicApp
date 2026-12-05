@@ -140,8 +140,7 @@ services/api/
 ├── db/
 │   ├── repository/
 │   │   ├── save_functions.py       # save_work(), save_piece(), save_credit()…
-│   │   ├── load_functions.py       # load_work(), load_piece(), load_genre()…
-│   │   └── helper_functions.py     # load_parts(), load_sub_parts(), load_files()
+│   │   └── load_functions.py       # load_work(), load_piece(), load_parts(), load_files()…
 │   │
 │   └── (SQL migrations live in ../../supabase/migrations/)
 │
