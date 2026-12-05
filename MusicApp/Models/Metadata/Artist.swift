@@ -16,7 +16,6 @@ struct Artist: Identifiable, Hashable, Codable {
     var sortName: String
     var type: ArtistType
     var aliases: [String]?
-    var genres: Genre
     var country: String?
     var beginDate: Date?
     var endDate: Date?
@@ -30,11 +29,24 @@ struct Artist: Identifiable, Hashable, Codable {
         case sortName       = "sort_name"
         case type
         case aliases
-        case genres
         case country
         case beginDate      = "begin_date"
         case endDate        = "end_date"
         case members
         case notes
     }
+
+    /// Placeholder used when a work has no linked artist.
+    static let unknown = Artist(
+        id: UUID(),
+        name: "Unknown Artist",
+        sortName: "Unknown",
+        type: .person,
+        aliases: nil,
+        country: nil,
+        beginDate: nil,
+        endDate: nil,
+        members: [],
+        notes: nil
+    )
 }

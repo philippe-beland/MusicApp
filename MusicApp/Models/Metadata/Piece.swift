@@ -21,7 +21,11 @@ struct Piece: Identifiable, Hashable, Codable {
     
     var difficultyLevel: String?
     var feel: String?
+    /// Resolved root genre (from `genre_id`'s hierarchy), for the existing genre UI.
     var genre: Genre?
+    /// The specific genre id and name (may be a subgenre like "Thrash Metal").
+    var genreId: UUID?
+    var genreName: String?
     var form: String?
     
     var sceneDescription: String?

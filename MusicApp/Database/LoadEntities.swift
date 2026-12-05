@@ -7,7 +7,6 @@ struct ArtistRow: Codable, Sendable {
     let id: UUID
     let name: String
     let type: String?
-    let genre: String?
     let birth_date: String?
     let death_date: String?
     let country: String?
@@ -18,8 +17,6 @@ struct WorkRow: Codable, Sendable {
     let id: UUID
     let title: String
     let work_type: String?
-    let artist: ArtistRow?
-    let genre: String?
     let country: String?
     let release_date: String?
     let opus: String?
@@ -33,6 +30,21 @@ struct WorkRow: Codable, Sendable {
     let recording_studio: String?
     let notes: String?
     let artwork_url: String?
+}
+
+struct WorkArtistRow: Codable, Sendable {
+    let id: UUID
+    let work_id: UUID
+    let artist: ArtistRow?
+    let role: String
+    let order_index: Int?
+}
+
+struct GenreRow: Codable, Sendable {
+    let id: UUID
+    let name: String
+    let slug: String?
+    let parent_id: UUID?
 }
 
 struct PieceRow: Codable, Sendable {
@@ -51,7 +63,7 @@ struct PieceRow: Codable, Sendable {
     let duration_ms: Int?
     let difficulty_level: String?
     let feel: String?
-    let genre: String?
+    let genre_id: UUID?
     let form: String?
     let scene_description: String?
     let time_code: String?
@@ -98,7 +110,6 @@ extension ArtistRow {
             sortName: name,
             type: ArtistType(rawValue: type ?? "") ?? .person,
             aliases: nil,
-            genres: Genre(rawValue: genre ?? "") ?? .other,
             country: country,
             beginDate: nil,
             endDate: nil,
@@ -106,6 +117,29 @@ extension ArtistRow {
             notes: nil
         )
     }
+}
+
+extension WorkArtistRow {
+    func toWorkArtist() -> WorkArtist? {
+        guard let artist = artist?.toArtist() else { return nil }
+        return WorkArtist(
+            id: id,
+            artist: artist,
+            role: WorkArtistRole(rawValue: role) ?? .other,
+            orderIndex: order_index ?? 0
+        )
+    }
+}
+
+/// Walks a genre id up to its root and returns (root category enum, specific name).
+private func resolveGenre(_ id: UUID?, in dict: [UUID: GenreRow]) -> (Genre?, String?) {
+    guard let id, var row = dict[id] else { return (nil, nil) }
+    let specificName = row.name
+    while let parentId = row.parent_id, let parent = dict[parentId] {
+        row = parent
+    }
+    let root = row.slug.flatMap { Genre(slug: $0) } ?? .other
+    return (root, specificName)
 }
 
 extension FileRow {
@@ -144,7 +178,7 @@ extension SectionRow {
 }
 
 extension PieceRow {
-    func toPiece(files: [File] = [], sections: [Section] = []) -> Piece {
+    func toPiece(files: [File] = [], sections: [Section] = [], genre: Genre? = nil, genreName: String? = nil) -> Piece {
         Piece(
             id: id,
             Work: nil,
@@ -163,7 +197,9 @@ extension PieceRow {
             durationMS: duration_ms,
             difficultyLevel: difficulty_level,
             feel: feel,
-            genre: Genre(rawValue: genre ?? ""),
+            genre: genre,
+            genreId: genre_id,
+            genreName: genreName,
             form: form,
             sceneDescription: scene_description,
             timecode: time_code,
@@ -186,27 +222,12 @@ extension WorkRow {
         return f
     }()
 
-    func toWork(pieces: [Piece]) -> Work {
-        let mappedArtist = artist?.toArtist() ?? Artist(
-            id: UUID(),
-            name: "Unknown Artist",
-            sortName: "Unknown",
-            type: .person,
-            aliases: nil,
-            genres: .other,
-            country: nil,
-            beginDate: nil,
-            endDate: nil,
-            members: [],
-            notes: nil
-        )
-
-        return Work(
+    func toWork(pieces: [Piece], artists: [WorkArtist]) -> Work {
+        Work(
             id: id,
-            artist: mappedArtist,
+            artists: artists,
             title: title,
             workType: WorkType(rawValue: work_type ?? "") ?? .other,
-            genre: Genre(rawValue: genre ?? "") ?? .other,
             country: country,
             releaseDate: release_date.flatMap { Self.dateFormatter.date(from: $0) },
             artworkURL: artwork_url.flatMap { URL(string: $0) },
@@ -239,11 +260,11 @@ func fetchArtists() async throws -> [Artist] {
 }
 
 func fetchWorksWithPieces() async throws -> [Work] {
-    // Fetch works with embedded artist
+    // Fetch works (artists now come from work_artist, not an embedded FK)
     let workRows: [WorkRow] = try await supabase
         .schema("music")
         .from("work")
-        .select("*, artist(*)")
+        .select()
         .execute()
         .value
 
@@ -271,6 +292,24 @@ func fetchWorksWithPieces() async throws -> [Work] {
         .execute()
         .value
 
+    // Fetch work↔artist links with the embedded artist
+    let workArtistRows: [WorkArtistRow] = try await supabase
+        .schema("music")
+        .from("work_artist")
+        .select("*, artist(*)")
+        .execute()
+        .value
+
+    // Fetch the genre hierarchy for resolving piece genres
+    let genreRows: [GenreRow] = try await supabase
+        .schema("music")
+        .from("genre")
+        .select()
+        .execute()
+        .value
+
+    let genresById = Dictionary(uniqueKeysWithValues: genreRows.map { ($0.id, $0) })
+
     // Group files by piece_id
     let filesByPiece = Dictionary(grouping: fileRows, by: { $0.piece_id })
 
@@ -280,16 +319,25 @@ func fetchWorksWithPieces() async throws -> [Work] {
     // Group pieces by work_id
     let piecesByWork = Dictionary(grouping: pieceRows, by: { $0.work_id })
 
-    // Assemble works with their pieces, files, and sections
+    // Group work artists by work_id
+    var artistsByWork: [UUID: [WorkArtist]] = [:]
+    for row in workArtistRows {
+        guard let workArtist = row.toWorkArtist() else { continue }
+        artistsByWork[row.work_id, default: []].append(workArtist)
+    }
+
+    // Assemble works with their pieces, files, sections, and artists
     return workRows.map { row in
         let pieces = (piecesByWork[row.id] ?? [])
             .sorted { ($0.piece_number ?? 0) < ($1.piece_number ?? 0) }
-            .map { pieceRow in
+            .map { pieceRow -> Piece in
                 let files = (filesByPiece[pieceRow.id] ?? []).map { $0.toFile() }
                 let sections = sectionsByPiece[pieceRow.id] ?? []
-                return pieceRow.toPiece(files: files, sections: sections)
+                let (genre, genreName) = resolveGenre(pieceRow.genre_id, in: genresById)
+                return pieceRow.toPiece(files: files, sections: sections, genre: genre, genreName: genreName)
             }
-        return row.toWork(pieces: pieces)
+        let artists = (artistsByWork[row.id] ?? []).sorted { $0.orderIndex < $1.orderIndex }
+        return row.toWork(pieces: pieces, artists: artists)
     }
 }
 
@@ -325,15 +373,14 @@ private func buildSectionTrees(from rows: [SectionRow]) -> [UUID: [Section]] {
 struct ArtistUpdate: Codable, Sendable {
     var name: String?
     var type: String?
-    var genre: String?
     var country: String?
     var members: [String]?
+    var notes: String?
 }
 
 struct WorkUpdate: Codable, Sendable {
     var title: String?
     var work_type: String?
-    var genre: String?
     var country: String?
     var release_date: String?
     var opus: String?
@@ -350,14 +397,21 @@ struct WorkUpdate: Codable, Sendable {
 struct PieceUpdate: Codable, Sendable {
     var title: String?
     var piece_number: Int?
+    var language: String?
     var composer: String?
+    var librettist: String?
+    var copyright: String?
     var key_signature: String?
+    var modal_flavor: String?
     var time_signature: String?
     var tempo_bpm: Double?
     var duration_ms: Int?
+    var difficulty_level: String?
     var feel: String?
-    var genre: String?
+    var genre_id: UUID?
     var form: String?
+    var scene_description: String?
+    var time_code: String?
     var listened: Bool?
     var score_read: Bool?
     var transcribed: Bool?
@@ -379,15 +433,19 @@ struct SectionInsert: Codable, Sendable {
 struct ArtistInsert: Codable, Sendable {
     var name: String
     var type: String?
-    var genre: String?
     var country: String?
 }
 
 struct WorkInsert: Codable, Sendable {
-    var artist_id: UUID
     var title: String
     var work_type: String?
-    var genre: String?
+}
+
+struct WorkArtistInsert: Codable, Sendable {
+    var work_id: UUID
+    var artist_id: UUID
+    var role: String
+    var order_index: Int?
 }
 
 struct PieceInsert: Codable, Sendable {
@@ -449,11 +507,26 @@ func insertArtist(_ artist: ArtistInsert) async throws {
         .execute()
 }
 
-func insertWork(_ work: WorkInsert) async throws {
-    try await supabase
+private struct IdRow: Codable, Sendable { let id: UUID }
+
+/// Inserts a work and returns its new id (needed to link the artist via work_artist).
+func insertWork(_ work: WorkInsert) async throws -> UUID {
+    let row: IdRow = try await supabase
         .schema("music")
         .from("work")
         .insert(work)
+        .select("id")
+        .single()
+        .execute()
+        .value
+    return row.id
+}
+
+func insertWorkArtist(_ workArtist: WorkArtistInsert) async throws {
+    try await supabase
+        .schema("music")
+        .from("work_artist")
+        .insert(workArtist)
         .execute()
 }
 

@@ -9,7 +9,8 @@ struct WorkCarousel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title)
-                .font(.title3.bold())
+                .font(.serif(16, .bold))
+                .foregroundStyle(Theme.primaryText)
                 .padding(.horizontal)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -39,11 +40,12 @@ struct WorkCard: View {
                 .frame(width: size)
 
             Text(work.title)
-                .font(.subheadline.weight(.medium))
+                .font(.serif(14, .semibold))
+                .foregroundStyle(Theme.primaryText)
                 .lineLimit(2)
             Text(work.artist.name)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.sans(11))
+                .foregroundStyle(Theme.secondaryText)
                 .lineLimit(1)
         }
         .frame(width: size)

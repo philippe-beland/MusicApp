@@ -11,12 +11,13 @@ enum WorkType: String, CaseIterable, Codable {
 
 struct Work: Identifiable, Hashable, Codable {
     let id: UUID
-    var artist: Artist
-    
+
+    /// Artists linked via `work_artist` (composer, performer, …).
+    var artists: [WorkArtist] = []
+
     // Metadata
     var title: String
     var workType: WorkType
-    var genre: Genre
     var country: String?
     var releaseDate: Date?
     var artworkURL: URL?
@@ -38,7 +39,18 @@ struct Work: Identifiable, Hashable, Codable {
     var recordingStudio: String?
     
     var notes: String?
-    
+
 
     var pieces: [Piece] = []
+
+    /// Primary artist for display: the composer if present, else the first credited artist.
+    /// Genre is no longer stored on the work — it's derived from the work's pieces.
+    var artist: Artist {
+        (artists.first(where: { $0.role == .composer }) ?? artists.first)?.artist ?? .unknown
+    }
+
+    /// Derived genre: the (root) genre of the work's first genre-tagged piece.
+    var genre: Genre {
+        pieces.compactMap(\.genre).first ?? .other
+    }
 }

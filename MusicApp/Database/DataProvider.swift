@@ -106,9 +106,9 @@ class DataProvider {
         let update = ArtistUpdate(
             name: artist.name,
             type: artist.type.rawValue,
-            genre: artist.genres.rawValue,
             country: artist.country,
-            members: artist.members
+            members: artist.members,
+            notes: artist.notes
         )
         try await updateArtist(id: artist.id, update: update)
         await loadAll()
@@ -125,7 +125,6 @@ class DataProvider {
         let update = WorkUpdate(
             title: work.title,
             work_type: work.workType.rawValue,
-            genre: work.genre.rawValue,
             country: work.country,
             release_date: work.releaseDate.map { Self.dateFormatter.string(from: $0) },
             opus: work.opus,
@@ -152,7 +151,7 @@ class DataProvider {
             tempo_bpm: piece.tempoBPM,
             duration_ms: piece.durationMS,
             feel: piece.feel,
-            genre: piece.genre?.rawValue,
+            genre_id: piece.genreId,
             form: piece.form,
             listened: piece.listened,
             score_read: piece.scoreRead,
@@ -164,25 +163,28 @@ class DataProvider {
         await loadAll()
     }
 
-    func createArtist(name: String, type: ArtistType, genre: Genre, country: String?) async throws {
+    func createArtist(name: String, type: ArtistType, country: String?) async throws {
         let insert = ArtistInsert(
             name: name,
             type: type.rawValue,
-            genre: genre.rawValue,
             country: country
         )
         try await insertArtist(insert)
         await loadAll()
     }
 
-    func createWork(artistId: UUID, title: String, workType: WorkType, genre: Genre) async throws {
-        let insert = WorkInsert(
-            artist_id: artistId,
+    func createWork(artistId: UUID, title: String, workType: WorkType) async throws {
+        // Insert the work, then link the artist as composer via work_artist.
+        let workId = try await insertWork(WorkInsert(
             title: title,
-            work_type: workType.rawValue,
-            genre: genre.rawValue
-        )
-        try await insertWork(insert)
+            work_type: workType.rawValue
+        ))
+        try await insertWorkArtist(WorkArtistInsert(
+            work_id: workId,
+            artist_id: artistId,
+            role: WorkArtistRole.composer.rawValue,
+            order_index: 0
+        ))
         await loadAll()
     }
 

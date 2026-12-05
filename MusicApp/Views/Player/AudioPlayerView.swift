@@ -356,65 +356,111 @@ class AudioPlayerManager {
     }
 }
 
-// MARK: - Full inline player (used in PieceDetailView)
+// MARK: - Now Playing (expanded player, presented from the mini bar)
 
-struct AudioPlayerView: View {
+struct NowPlayingView: View {
     let manager: AudioPlayerManager
+    @Environment(\.dismiss) private var dismiss
+
+    private var hue: Double {
+        Theme.stableHue(for: manager.nowPlayingWork?.title ?? manager.nowPlayingPiece?.title ?? "")
+    }
 
     var body: some View {
-        VStack(spacing: 20) {
-            // Track info
-            if let piece = manager.nowPlayingPiece {
-                VStack(spacing: 4) {
-                    Text(piece.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if let work = manager.nowPlayingWork {
-                        Text(work.artist.name)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+        VStack(spacing: 22) {
+            // Top bar: collapse + label
+            HStack {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+                Spacer()
+                Text("NOW PLAYING")
+                    .font(.mono(10, .medium))
+                    .tracking(2)
+                    .foregroundStyle(Theme.secondaryText)
+                Spacer()
+                // Symmetry spacer
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 17, weight: .semibold))
+                    .opacity(0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+
+            Spacer(minLength: 0)
+
+            // Artwork
+            HueArtwork(hue: hue, size: 240, cornerRadius: 16, imageURL: manager.nowPlayingWork?.artworkURL)
+                .shadow(color: .black.opacity(0.18), radius: 24, y: 12)
+
+            // Title
+            VStack(spacing: 4) {
+                Text(manager.nowPlayingPiece?.title ?? "")
+                    .font(.serif(22, .bold))
+                    .foregroundStyle(Theme.primaryText)
+                    .multilineTextAlignment(.center)
+                if let work = manager.nowPlayingWork {
+                    Text("\(work.artist.name) · \(work.title)")
+                        .font(.sans(13))
+                        .foregroundStyle(Theme.secondaryText)
+                        .multilineTextAlignment(.center)
                 }
             }
+            .padding(.horizontal, 24)
 
-            // Seek bar with timestamps
+            // Scrubber
             VStack(spacing: 6) {
-                SeekBar(manager: manager, height: 6)
-
+                SeekBar(manager: manager, height: 5)
                 HStack {
                     Text(formatTime(manager.currentTime))
                     Spacer()
                     Text("-\(formatTime(max(0, manager.duration - manager.currentTime)))")
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(.mono(11))
+                .foregroundStyle(Theme.secondaryText)
             }
+            .padding(.horizontal, 24)
 
-            // Transport controls
-            HStack(spacing: 40) {
+            // Transport
+            HStack(spacing: 48) {
                 Button { manager.skipBackward() } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.title2)
+                    Image(systemName: "backward.fill").font(.system(size: 24))
                 }
-
                 Button { manager.playPause() } label: {
-                    Image(systemName: manager.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 56))
+                    Image(systemName: manager.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 40, weight: .semibold))
                 }
-
                 Button { manager.skipForward() } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.title2)
+                    Image(systemName: "forward.fill").font(.system(size: 24))
                 }
             }
-            .foregroundStyle(.primary)
+            .foregroundStyle(Theme.accent)
 
-            // Speed control
-            SpeedMenuView(manager: manager)
+            Spacer(minLength: 0)
+
+            // Advanced controls: playback rate + volume
+            VStack(spacing: 18) {
+                HStack {
+                    Text("Playback Speed")
+                        .font(.sans(12))
+                        .foregroundStyle(Theme.secondaryText)
+                    Spacer()
+                    SpeedMenuView(manager: manager)
+                }
+                HStack(spacing: 10) {
+                    Image(systemName: "speaker.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.secondaryText)
+                    VolumeSliderView(manager: manager)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 28)
         }
-        .padding(24)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background.ignoresSafeArea())
     }
 }
 
@@ -422,140 +468,72 @@ struct AudioPlayerView: View {
 
 struct MiniPlayerBar: View {
     let manager: AudioPlayerManager
-    var showTitle: Bool = true
-    @Environment(DataProvider.self) private var dataProvider
-    @State private var showingSectionAdded = false
-    @State private var addedSectionName = ""
-    @State private var capturedTimeMs: Int = 0
-    @State private var showingSectionPicker = false
+    /// Tap-to-expand handler. When nil, the bar body isn't tappable (e.g. inside the PDF viewer).
+    var onExpand: (() -> Void)?
+
+    private var hue: Double {
+        Theme.stableHue(for: manager.nowPlayingWork?.title ?? manager.nowPlayingPiece?.title ?? "")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            // Seekable progress bar
-            SeekBar(manager: manager, height: 4)
+            // Slim progress bar
+            SeekBar(manager: manager, height: 3)
 
             HStack(spacing: 12) {
-                // Left: Artwork + Title
-                HStack(spacing: 10) {
-                    if let work = manager.nowPlayingWork {
-                        WorkArtworkPlaceholder(work: work, height: 50)
-                            .frame(width: 50)
-                    }
+                // Artwork + title — tap to expand
+                Button {
+                    onExpand?()
+                } label: {
+                    HStack(spacing: 10) {
+                        HueArtwork(
+                            hue: hue,
+                            size: 40,
+                            cornerRadius: 7,
+                            imageURL: manager.nowPlayingWork?.artworkURL
+                        )
 
-                    if showTitle, let piece = manager.nowPlayingPiece {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(piece.title)
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                            if let work = manager.nowPlayingWork {
-                                Text(work.artist.name)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        if let piece = manager.nowPlayingPiece {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(piece.title)
+                                    .font(.serif(13, .bold))
+                                    .foregroundStyle(Theme.primaryText)
                                     .lineLimit(1)
+                                if let work = manager.nowPlayingWork {
+                                    Text("\(work.artist.name) · \(work.title)")
+                                        .font(.sans(10))
+                                        .foregroundStyle(Theme.secondaryText)
+                                        .lineLimit(1)
+                                }
                             }
                         }
+
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(onExpand == nil)
+
+                // Transport
+                HStack(spacing: 18) {
+                    Button { manager.skipBackward() } label: {
+                        Image(systemName: "backward.fill").font(.system(size: 15))
+                    }
+                    Button { manager.playPause() } label: {
+                        Image(systemName: manager.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                    }
+                    Button { manager.skipForward() } label: {
+                        Image(systemName: "forward.fill").font(.system(size: 15))
                     }
                 }
-
-                Spacer(minLength: 0)
-
-                // Center: Transport controls + timing
-                VStack(spacing: 2) {
-                    HStack(spacing: 20) {
-                        Button { manager.skipBackward() } label: {
-                            Image(systemName: "backward.fill")
-                                .font(.body)
-                        }
-
-                        Button { manager.playPause() } label: {
-                            Image(systemName: manager.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.title2.weight(.semibold))
-                        }
-
-                        Button { manager.skipForward() } label: {
-                            Image(systemName: "forward.fill")
-                                .font(.body)
-                        }
-                    }
-
-                    HStack(spacing: 4) {
-                        Text(formatTime(manager.currentTime))
-                        Text("/")
-                            .foregroundStyle(.tertiary)
-                        Text(formatTime(manager.duration))
-                    }
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                }
-
-                Spacer(minLength: 0)
-
-                // Right: Add Section, Speed, Volume
-                Button {
-                    capturedTimeMs = Int(manager.currentTime * 1000)
-                    showingSectionPicker = true
-                } label: {
-                    Image(systemName: "plus.circle")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                }
-                .popover(isPresented: $showingSectionPicker) {
-                    SectionTypePicker(genre: manager.nowPlayingWork?.genre ?? .other) { type in
-                        showingSectionPicker = false
-                        addSection(type: type, timeMs: capturedTimeMs)
-                    }
-                }
-
-                SpeedMenuView(manager: manager)
-
-                VolumeSliderView(manager: manager)
-                    .frame(width: 110)
+                .foregroundStyle(Theme.accent)
             }
-            .foregroundStyle(.primary)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
         }
-        .background(.regularMaterial.opacity(0.6))
-        .overlay(alignment: .top) {
-            if showingSectionAdded {
-                Text("Added: \(addedSectionName) at \(formatTime(manager.currentTime))")
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.green.opacity(0.85), in: Capsule())
-                    .foregroundStyle(.white)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                    .offset(y: -36)
-            }
-        }
-        .animation(.easeInOut(duration: 0.3), value: showingSectionAdded)
-    }
-
-    private func addSection(type: SectionType, timeMs: Int) {
-        guard let piece = manager.nowPlayingPiece else {
-            print("[Section] No piece currently playing")
-            return
-        }
-        print("[Section] Adding \(type.displayName) at \(timeMs)ms for piece \(piece.id)")
-
-        Task { @MainActor in
-            do {
-                let insert = SectionInsert(
-                    piece_id: piece.id,
-                    section_type: type.rawValue,
-                    start_time_ms: timeMs
-                )
-                try await insertSection(insert)
-                await dataProvider.loadAll()
-
-                addedSectionName = type.displayName
-                showingSectionAdded = true
-                try? await Task.sleep(for: .seconds(2))
-                showingSectionAdded = false
-            } catch {
-                print("[Section] Failed to add section: \(error)")
-            }
-        }
+        .background(.regularMaterial)
     }
 }
 
@@ -580,11 +558,11 @@ struct SpeedMenuView: View {
             }
         } label: {
             Text(PlaybackSpeed.label(for: manager.playbackRate))
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(.fill.tertiary)
-                .clipShape(Capsule())
+                .font(.mono(12, .semibold))
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Theme.cardFill, in: Capsule())
         }
     }
 }
@@ -610,7 +588,7 @@ struct VolumeSliderView: View {
                 get: { Double(manager.volume) },
                 set: { manager.setVolume(Float($0)) }
             ), in: 0...1)
-            .tint(.white.opacity(0.7))
+            .tint(Theme.accent)
         }
     }
 
@@ -643,16 +621,16 @@ struct SeekBar: View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(.fill.tertiary)
+                    .fill(Theme.divider)
                     .frame(height: barHeight)
 
                 Capsule()
-                    .fill(Color.accentColor)
+                    .fill(Theme.accent)
                     .frame(width: max(0, geo.size.width * progress), height: barHeight)
 
                 // Thumb handle
                 Circle()
-                    .fill(Color.accentColor)
+                    .fill(Theme.accent)
                     .frame(width: isSeeking ? 20 : 12, height: isSeeking ? 20 : 12)
                     .shadow(radius: 2)
                     .offset(x: max(0, geo.size.width * progress - (isSeeking ? 10 : 6)))

@@ -1,12 +1,60 @@
 import SwiftUI
 
+// MARK: - Work-type field relevance
+
+/// Which metadata fields make sense for each kind of work. `.other` shows
+/// everything since we can't know what applies. Read mode additionally keeps a
+/// field visible whenever it contains data, so nothing gets silently hidden.
+extension WorkType {
+    /// Opus number and premiere date/location (classical forms).
+    var showsClassicalFields: Bool {
+        switch self {
+        case .symphony, .suite, .opera, .other: true
+        case .album, .soundtrack: false
+        }
+    }
+
+    /// Film title and director (screen music).
+    var showsFilmFields: Bool {
+        switch self {
+        case .soundtrack, .other: true
+        case .album, .symphony, .suite, .opera: false
+        }
+    }
+
+    /// Label, producer, recording studio (recorded releases).
+    var showsRecordingFields: Bool {
+        switch self {
+        case .album, .soundtrack, .other: true
+        case .symphony, .suite, .opera: false
+        }
+    }
+}
+
 struct WorkDetailView: View {
     let work: Work
     @Environment(AudioPlayerManager.self) private var audioManager
     @Environment(DataProvider.self) private var dataProvider
-    @State private var showingEdit = false
     @State private var showingNewPiece = false
-    @State private var showingFilters = false
+
+    // Inline edit mode: drafts populated on Edit, written back on Save.
+    @State private var isEditing = false
+    @State private var isSaving = false
+    @State private var editError: String?
+    @State private var dTitle = ""
+    @State private var dWorkType: WorkType = .album
+    @State private var dCountry = ""
+    @State private var dReleaseDate = Date()
+    @State private var dHasReleaseDate = false
+    @State private var dOpus = ""
+    @State private var dLabel = ""
+    @State private var dProducer = ""
+    @State private var dStudio = ""
+    @State private var dDirector = ""
+    @State private var dFilmTitle = ""
+    @State private var dPremiere = ""
+    @State private var dAwards: [String] = []
+    @State private var dNotes = ""
 
     private var liveWork: Work {
         dataProvider.works.first(where: { $0.id == work.id }) ?? work
@@ -17,227 +65,270 @@ struct WorkDetailView: View {
         return liveWork.pieces.filter { dataProvider.piecePassesFilters($0) }
     }
 
+    private var pieceLabel: String {
+        work.workType == .symphony ? "Movements" : "Tracks"
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 24) {
                 // Artwork + info header
-                VStack(spacing: 16) {
-                    WorkArtworkPlaceholder(work: work, height: 220)
-                        .frame(maxWidth: 220)
+                VStack(spacing: 10) {
+                    HueArtwork(
+                        hue: Theme.stableHue(for: work.title),
+                        size: 96,
+                        cornerRadius: 10,
+                        imageURL: work.artworkURL
+                    )
 
-                    VStack(spacing: 6) {
-                        Text(work.title)
-                            .font(.title2.bold())
-                            .multilineTextAlignment(.center)
-                        Text(work.artist.name)
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-
-                        HStack(spacing: 8) {
-                            TagBadge(text: work.workType.rawValue.capitalized)
-                            TagBadge(text: work.genre.rawValue.capitalized)
+                    VStack(spacing: 4) {
+                        if isEditing {
+                            TextField("Title", text: $dTitle)
+                                .font(.serif(20, .bold))
+                                .foregroundStyle(Theme.primaryText)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .editSurface()
+                        } else {
+                            Text(work.title)
+                                .font(.serif(20, .bold))
+                                .foregroundStyle(Theme.primaryText)
+                                .multilineTextAlignment(.center)
                         }
+                        Text(work.artist.name)
+                            .font(.sans(12))
+                            .foregroundStyle(Theme.secondaryText)
+                    }
+
+                    if !isEditing {
+                        HStack(spacing: 6) {
+                            PillTag(text: work.workType.rawValue.capitalized)
+                            if let opus = work.opus, !opus.isEmpty {
+                                PillTag(text: opus)
+                            }
+                        }
+                        .padding(.top, 2)
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.top)
+                .padding(.top, 8)
 
-                Divider()
-                    .padding(.horizontal)
+                if isEditing {
+                    editContent
+                } else {
+                    // Premiere card (classical forms, or whenever data exists)
+                    if work.workType.showsClassicalFields || work.premiereDate != nil || work.premiereLocation != nil {
+                        WorkPremiereCard(work: work)
+                    }
 
-                // Details
-                WorkMetadataSection(work: work)
+                    // Pieces / movements
+                    if !displayedPieces.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            SectionHeaderLabel(title: pieceLabel, count: displayedPieces.count)
 
-                if showingFilters {
-                    StatusFilterBar()
-                        .padding(.horizontal)
-                }
-
-                // Pieces
-                if !displayedPieces.isEmpty {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(work.workType == .symphony ? "Movements" : "Tracks")
-                            .font(.title3.bold())
-                            .padding(.horizontal)
-                            .padding(.bottom, 8)
-
-                        VStack(spacing: 1) {
-                            ForEach(displayedPieces) { piece in
-                                let originalIndex = liveWork.pieces.firstIndex(where: { $0.id == piece.id }) ?? 0
-                                PieceListRow(
-                                    piece: piece,
-                                    work: liveWork,
-                                    index: originalIndex,
-                                    isPlaying: audioManager.nowPlayingPiece?.id == piece.id && audioManager.isPlaying,
-                                    onPlay: { audioManager.play(piece: piece, work: liveWork) }
-                                )
+                            VStack(spacing: 4) {
+                                ForEach(displayedPieces) { piece in
+                                    let originalIndex = liveWork.pieces.firstIndex(where: { $0.id == piece.id }) ?? 0
+                                    PieceListRow(
+                                        piece: piece,
+                                        work: liveWork,
+                                        index: originalIndex,
+                                        isPlaying: audioManager.nowPlayingPiece?.id == piece.id && audioManager.isPlaying,
+                                        onPlay: { audioManager.play(piece: piece, work: liveWork) }
+                                    )
+                                }
                             }
                         }
-                        .background(.fill.quaternary)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .padding(.horizontal)
                     }
+
+                    // Additional metadata (label, producer, awards, notes, …)
+                    WorkMetadataSection(work: work)
                 }
             }
-            .padding(.bottom)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 24)
         }
-        .navigationTitle(work.title)
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            StatusFilterToolbar(showingFilters: $showingFilters)
-            ToolbarItem(placement: .primaryAction) {
-                HStack {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if isEditing {
+                    Button("Cancel") { isEditing = false }
+                        .disabled(isSaving)
+                    if isSaving {
+                        ProgressView()
+                    } else {
+                        Button("Save") { save() }
+                            .fontWeight(.semibold)
+                            .disabled(dTitle.trimmed.isEmpty)
+                    }
+                } else {
                     Button {
                         showingNewPiece = true
                     } label: {
                         Image(systemName: "plus")
                     }
-                    Button("Edit") { showingEdit = true }
+                    Button("Edit") { beginEdit() }
+                        .tint(Theme.accent)
                 }
             }
-        }
-        .sheet(isPresented: $showingEdit) {
-            WorkEditView(work: work)
         }
         .sheet(isPresented: $showingNewPiece) {
             NewPieceView(work: work)
         }
     }
-}
 
-// MARK: - Work Edit View
+    // MARK: - Inline editing
 
-struct WorkEditView: View {
-    @Environment(DataProvider.self) private var dataProvider
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var title: String
-    @State private var workType: WorkType
-    @State private var genre: Genre
-    @State private var releaseDate: Date
-    @State private var hasReleaseDate: Bool
-    @State private var opus: String
-    @State private var label: String
-    @State private var producer: String
-    @State private var studio: String
-    @State private var director: String
-    @State private var premiere: String
-    @State private var notes: String
-    @State private var isSaving = false
-    @State private var errorMessage: String?
-
-    let work: Work
-
-    init(work: Work) {
-        self.work = work
-        _title = State(initialValue: work.title)
-        _workType = State(initialValue: work.workType)
-        _genre = State(initialValue: work.genre)
-        _releaseDate = State(initialValue: work.releaseDate ?? Date())
-        _hasReleaseDate = State(initialValue: work.releaseDate != nil)
-        _opus = State(initialValue: work.opus ?? "")
-        _label = State(initialValue: work.label ?? "")
-        _producer = State(initialValue: work.producer ?? "")
-        _studio = State(initialValue: work.recordingStudio ?? "")
-        _director = State(initialValue: work.director ?? "")
-        _premiere = State(initialValue: work.premiereLocation ?? "")
-        _notes = State(initialValue: work.notes ?? "")
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                SwiftUI.Section("General") {
-                    TextField("Title", text: $title)
-                    Picker("Type", selection: $workType) {
-                        ForEach(WorkType.allCases, id: \.self) { t in
-                            Text(t.rawValue.capitalized).tag(t)
-                        }
-                    }
-                    Picker("Genre", selection: $genre) {
-                        ForEach(Genre.allCases, id: \.self) { g in
-                            Text(g.displayName).tag(g)
-                        }
-                    }
-                    Toggle("Release Date", isOn: $hasReleaseDate)
-                    if hasReleaseDate {
-                        DatePicker("Date", selection: $releaseDate, displayedComponents: .date)
-                    }
+    private var editContent: some View {
+        // Fields follow the *draft* type, so picking a new type immediately
+        // reveals or hides the fields that apply to it.
+        VStack(alignment: .leading, spacing: 12) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                EditPickerField(label: "Type", options: WorkType.allCases, selection: $dWorkType) {
+                    $0.rawValue.capitalized
                 }
-
-                SwiftUI.Section("Details") {
-                    TextField("Opus", text: $opus)
-                    TextField("Label", text: $label)
-                    TextField("Producer", text: $producer)
-                    TextField("Studio", text: $studio)
-                    TextField("Director", text: $director)
-                    TextField("Premiere Location", text: $premiere)
+                EditField(label: "Country", text: $dCountry)
+                releaseDateField
+                if dWorkType.showsClassicalFields {
+                    EditField(label: "Opus", text: $dOpus)
                 }
-
-                SwiftUI.Section("Notes") {
-                    TextField("Notes", text: $notes, axis: .vertical)
-                        .lineLimit(3...6)
+                if dWorkType.showsRecordingFields {
+                    EditField(label: "Label", text: $dLabel)
+                    EditField(label: "Producer", text: $dProducer)
+                    EditField(label: "Studio", text: $dStudio)
                 }
-
-                if let error = errorMessage {
-                    SwiftUI.Section {
-                        Text(error).foregroundStyle(.red)
-                    }
+                if dWorkType.showsFilmFields {
+                    EditField(label: "Director", text: $dDirector)
                 }
             }
-            .navigationTitle("Edit Work")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
-                        .disabled(title.isEmpty || isSaving)
-                }
+
+            if dWorkType.showsFilmFields {
+                EditField(label: "Film Title", text: $dFilmTitle)
+            }
+            if dWorkType.showsClassicalFields {
+                EditField(label: "Premiere Location", text: $dPremiere)
+            }
+            EditStringList(label: "Awards", addLabel: "Add Award", placeholder: "Award", items: $dAwards)
+            EditField(label: "Notes", text: $dNotes, multiline: true)
+
+            if let editError {
+                Text(editError)
+                    .font(.sans(12))
+                    .foregroundStyle(.red)
             }
         }
     }
 
+    private var releaseDateField: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("RELEASE DATE")
+                .font(.mono(10, .medium))
+                .foregroundStyle(Theme.secondaryText)
+            HStack(spacing: 6) {
+                Toggle("", isOn: $dHasReleaseDate)
+                    .labelsHidden()
+                if dHasReleaseDate {
+                    DatePicker("", selection: $dReleaseDate, displayedComponents: .date)
+                        .labelsHidden()
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .editSurface()
+    }
+
+    private func beginEdit() {
+        let w = liveWork
+        dTitle = w.title
+        dWorkType = w.workType
+        dCountry = w.country ?? ""
+        dReleaseDate = w.releaseDate ?? Date()
+        dHasReleaseDate = w.releaseDate != nil
+        dOpus = w.opus ?? ""
+        dLabel = w.label ?? ""
+        dProducer = w.producer ?? ""
+        dStudio = w.recordingStudio ?? ""
+        dDirector = w.director ?? ""
+        dFilmTitle = w.filmTitle ?? ""
+        dPremiere = w.premiereLocation ?? ""
+        dAwards = w.awards
+        dNotes = w.notes ?? ""
+        editError = nil
+        isEditing = true
+    }
+
     private func save() {
         isSaving = true
-        errorMessage = nil
+        editError = nil
         Task {
             do {
-                var updated = work
-                updated.title = title
-                updated.workType = workType
-                updated.genre = genre
-                updated.releaseDate = hasReleaseDate ? releaseDate : nil
-                updated.opus = opus.isEmpty ? nil : opus
-                updated.label = label.isEmpty ? nil : label
-                updated.producer = producer.isEmpty ? nil : producer
-                updated.recordingStudio = studio.isEmpty ? nil : studio
-                updated.director = director.isEmpty ? nil : director
-                updated.premiereLocation = premiere.isEmpty ? nil : premiere
-                updated.notes = notes.isEmpty ? nil : notes
+                var updated = liveWork
+                updated.title = dTitle.trimmed
+                updated.workType = dWorkType
+                updated.country = dCountry.trimmedOrNil
+                updated.releaseDate = dHasReleaseDate ? dReleaseDate : nil
+                updated.opus = dOpus.trimmedOrNil
+                updated.label = dLabel.trimmedOrNil
+                updated.producer = dProducer.trimmedOrNil
+                updated.recordingStudio = dStudio.trimmedOrNil
+                updated.director = dDirector.trimmedOrNil
+                updated.filmTitle = dFilmTitle.trimmedOrNil
+                updated.premiereLocation = dPremiere.trimmedOrNil
+                updated.awards = dAwards.map(\.trimmed).filter { !$0.isEmpty }
+                updated.notes = dNotes.trimmedOrNil
                 try await dataProvider.saveWork(updated)
-                dismiss()
+                isEditing = false
             } catch {
-                errorMessage = error.localizedDescription
+                editError = error.localizedDescription
             }
             isSaving = false
         }
     }
 }
 
-// MARK: - Tag Badge
+// MARK: - Premiere Card (CREATION / LOCATION)
 
-struct TagBadge: View {
-    let text: String
+struct WorkPremiereCard: View {
+    let work: Work
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        return f
+    }()
 
     var body: some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(.fill.tertiary)
-            .clipShape(Capsule())
+        HStack(alignment: .top, spacing: 0) {
+            column(
+                label: "Premiere",
+                value: work.premiereDate.map { Self.dateFormatter.string(from: $0) }
+            )
+            column(
+                label: "Location",
+                value: work.premiereLocation
+            )
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .cardSurface(cornerRadius: 12)
+    }
+
+    private func column(label: String, value: String?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label.uppercased())
+                .font(.mono(10, .medium))
+                .foregroundStyle(Theme.secondaryText)
+            Text(value ?? "—")
+                .font(.serif(14, .bold))
+                .foregroundStyle(value == nil ? Theme.tertiaryText : Theme.primaryText)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -252,51 +343,60 @@ struct WorkMetadataSection: View {
         return f
     }()
 
+    /// Whether a field relevant to `relevant` (per work type) or already filled
+    /// should be shown — filled-but-irrelevant data stays visible.
+    private func shows(_ relevant: Bool, _ value: String?) -> Bool {
+        relevant || value != nil
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let date = work.releaseDate {
-                MetadataRow(label: "Release Date", value: Self.displayFormatter.string(from: date))
+        // Every field relevant to the work's type is shown, nil values as "—",
+        // so gaps are visible; irrelevant fields appear only when filled.
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeaderLabel(title: "Details")
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                      alignment: .leading, spacing: 10) {
+                MetadataRow(label: "Release Date", value: work.releaseDate.map { Self.displayFormatter.string(from: $0) })
+                MetadataRow(label: "Country", value: work.country)
+                if shows(work.workType.showsClassicalFields, work.opus) {
+                    MetadataRow(label: "Opus", value: work.opus)
+                }
+                if shows(work.workType.showsRecordingFields, work.label) {
+                    MetadataRow(label: "Label", value: work.label)
+                }
+                if shows(work.workType.showsRecordingFields, work.producer) {
+                    MetadataRow(label: "Producer", value: work.producer)
+                }
+                if shows(work.workType.showsRecordingFields, work.recordingStudio) {
+                    MetadataRow(label: "Studio", value: work.recordingStudio)
+                }
+                if shows(work.workType.showsFilmFields, work.director) {
+                    MetadataRow(label: "Director", value: work.director)
+                }
             }
-            if let opus = work.opus {
-                MetadataRow(label: "Opus", value: opus)
+
+            if shows(work.workType.showsFilmFields, work.filmTitle) {
+                MetadataRow(label: "Film Title", value: work.filmTitle)
             }
-            if let label = work.label {
-                MetadataRow(label: "Label", value: label)
-            }
-            if let producer = work.producer {
-                MetadataRow(label: "Producer", value: producer)
-            }
-            if let studio = work.recordingStudio {
-                MetadataRow(label: "Studio", value: studio)
-            }
-            if let premiere = work.premiereLocation {
-                MetadataRow(label: "Premiere", value: premiere)
-            }
-            if let director = work.director {
-                MetadataRow(label: "Director", value: director)
-            }
-            if !work.awards.isEmpty {
-                MetadataRow(label: "Awards", value: work.awards.joined(separator: ", "))
-            }
-            if let notes = work.notes {
-                MetadataRow(label: "Notes", value: notes)
-            }
+            MetadataRow(label: "Awards", value: work.awards.isEmpty ? nil : work.awards.joined(separator: ", "))
+            MetadataRow(label: "Notes", value: work.notes)
         }
-        .padding(.horizontal)
     }
 }
 
 struct MetadataRow: View {
     let label: String
-    let value: String
+    let value: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.subheadline)
+                .font(.mono(10, .medium))
+                .foregroundStyle(Theme.secondaryText)
+            Text(value ?? "—")
+                .font(.sans(14))
+                .foregroundStyle(value == nil ? Theme.tertiaryText : Theme.primaryText)
         }
     }
 }
@@ -314,84 +414,74 @@ struct PieceListRow: View {
         piece.files?.contains(where: { $0.sourceType == .audio }) ?? false
     }
 
-    private var pdfCount: Int {
-        piece.files?.filter { $0.sourceType == .pdfScore }.count ?? 0
+    private var fileCount: Int {
+        piece.files?.count ?? 0
+    }
+
+    private var sectionCount: Int {
+        piece.sections?.count ?? 0
     }
 
     var body: some View {
         HStack(spacing: 12) {
-            // Track number / play button
+            // Play / pause toggle (plays without navigating)
             Button {
                 onPlay?()
             } label: {
-                ZStack {
-                    if isPlaying {
-                        Image(systemName: "pause.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 32, height: 32)
-                            .background(Color.accentColor)
-                            .clipShape(Circle())
-                    } else {
-                        Text("\(index + 1)")
-                            .font(.subheadline.weight(.medium).monospacedDigit())
-                            .foregroundStyle(hasAudio ? .primary : .tertiary)
-                            .frame(width: 32, height: 32)
-                    }
-                }
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(hasAudio ? Theme.accent : Theme.tertiaryText)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!hasAudio)
 
-            // Title + metadata
+            // Title + metadata → navigates to the piece
             NavigationLink(destination: PieceDetailView(piece: piece, work: work)) {
                 HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(piece.title)
-                            .font(.body)
-                            .foregroundStyle(isPlaying ? Color.accentColor : .primary)
-                            .lineLimit(1)
+                    Text(piece.title)
+                        .font(.serif(15, isPlaying ? .bold : .regular))
+                        .foregroundStyle(isPlaying ? Theme.accent : Theme.primaryText)
+                        .lineLimit(1)
 
-                        HStack(spacing: 6) {
-                            if let ms = piece.durationMS {
-                                Text(formatDuration(ms))
-                            }
-                            if let key = piece.keySignature {
-                                Text("·")
-                                Text(key)
-                            }
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
+                    Spacer(minLength: 8)
 
                     // Badges
-                    HStack(spacing: 6) {
-                        if pdfCount > 0 {
-                            Label("\(pdfCount)", systemImage: "doc.richtext")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        if fileCount > 0 {
+                            badge(icon: "doc.fill", count: fileCount)
                         }
-                        if let sections = piece.sections, !sections.isEmpty {
-                            Label("\(sections.count)", systemImage: "list.bullet")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                        if sectionCount > 0 {
+                            badge(icon: "list.bullet", count: sectionCount)
+                        }
+                        if let ms = piece.durationMS {
+                            Text(formatDuration(ms))
+                                .font(.mono(11))
+                                .foregroundStyle(Theme.secondaryText)
                         }
                     }
-
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(isPlaying ? Color.accentColor.opacity(0.08) : .clear)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            isPlaying ? Theme.accentTint : Color.clear,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+    }
+
+    private func badge(icon: String, count: Int) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 9))
+            Text("\(count)")
+                .font(.mono(10))
+        }
+        .foregroundStyle(Theme.tertiaryText)
     }
 
     private func formatDuration(_ ms: Int) -> String {
@@ -417,7 +507,7 @@ struct NewPieceView: View {
     var body: some View {
         NavigationStack {
             Form {
-                SwiftUI.Section("General") {
+                SwiftUI.Section(header: FormSectionHeader(title: "General")) {
                     TextField("Title", text: $title)
                     TextField("Track Number", text: $pieceNumber)
                         .keyboardType(.numberPad)
@@ -429,15 +519,21 @@ struct NewPieceView: View {
                     }
                 }
             }
+            .themedForm()
             .navigationTitle("New Piece")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") { create() }
-                        .disabled(title.isEmpty || isSaving)
+                    if isSaving {
+                        ProgressView()
+                    } else {
+                        Button("Create") { create() }
+                            .disabled(title.trimmed.isEmpty)
+                    }
                 }
             }
         }
@@ -450,8 +546,8 @@ struct NewPieceView: View {
             do {
                 try await dataProvider.createPiece(
                     workId: work.id,
-                    title: title,
-                    pieceNumber: Int(pieceNumber)
+                    title: title.trimmed,
+                    pieceNumber: Int(pieceNumber.trimmed)
                 )
                 dismiss()
             } catch {

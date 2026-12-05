@@ -9,6 +9,21 @@ enum Genre: String, Codable, CaseIterable {
     case electronic
     case other
 
+    /// Maps a `genre` table slug (root category) to the enum. Subgenre slugs resolve
+    /// via their root at load time, so only the seven roots are handled here.
+    init?(slug: String) {
+        switch slug {
+        case "classical":  self = .classical
+        case "film-score": self = .filmScore
+        case "jazz":       self = .jazz
+        case "rock":       self = .rock
+        case "pop":        self = .pop
+        case "electronic": self = .electronic
+        case "other":      self = .other
+        default:           return nil
+        }
+    }
+
     var displayName: String {
         switch self {
         case .classical: "Classical"

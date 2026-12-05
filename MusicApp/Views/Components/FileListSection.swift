@@ -8,10 +8,6 @@ struct FileListSection: View {
     @Environment(AudioPlayerManager.self) private var audioManager
     @State private var selectedPDF: File?
 
-    private var audioURL: URL? {
-        files.first(where: { $0.sourceType == .audio })?.storageURL
-    }
-
     private var pdfFiles: [File] {
         files.filter { $0.sourceType == .pdfScore }
     }
@@ -20,39 +16,8 @@ struct FileListSection: View {
         files.filter { $0.sourceType != .audio && $0.sourceType != .pdfScore }
     }
 
-    private var hasAudio: Bool {
-        audioURL != nil
-    }
-
-    private var isPlayingThisPiece: Bool {
-        audioManager.nowPlayingPiece?.id == piece.id
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            // Play button
-            Button {
-                if isPlayingThisPiece {
-                    audioManager.playPause()
-                } else {
-                    audioManager.play(piece: piece, work: work)
-                }
-            } label: {
-                HStack {
-                    Image(systemName: isPlayingThisPiece && audioManager.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.title)
-                    Text(isPlayingThisPiece && audioManager.isPlaying ? "Pause" : "Play")
-                        .font(.headline)
-                }
-                .foregroundStyle(hasAudio ? Color.accentColor : .secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(.fill.quaternary)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-            }
-            .buttonStyle(.plain)
-            .disabled(!hasAudio)
-
             // PDF scores grid
             if !pdfFiles.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -102,34 +67,8 @@ struct FileListSection: View {
             }
         }
         .fullScreenCover(item: $selectedPDF) { file in
-            if let url = file.storageURL {
-                NavigationStack {
-                    ZStack(alignment: .bottom) {
-                        PDFViewerView(url: url)
-                            .ignoresSafeArea(edges: .bottom)
-
-                        if audioManager.isLoaded {
-                            MiniPlayerBar(manager: audioManager)
-                        }
-                    }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { selectedPDF = nil }
-                        }
-                        if files.contains(where: { $0.sourceType == .audio }),
-                           !audioManager.isLoaded,
-                           let audioURL {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button {
-                                    audioManager.load(url: audioURL)
-                                    audioManager.playPause()
-                                } label: {
-                                    Image(systemName: "play.circle")
-                                }
-                            }
-                        }
-                    }
-                }
+            ScoreReaderView(piece: piece, file: file, work: work) {
+                selectedPDF = nil
             }
         }
     }
@@ -225,6 +164,123 @@ struct FileListSection: View {
         case .guitarPro: return "Guitar Pro"
         case .midi: return "MIDI"
         case .video: return "Video"
+        }
+    }
+}
+
+/// Full-screen score reader. Swiping past the first/last page moves to the
+/// previous/next piece of the work, keeping the same instrument's PDF.
+private struct ScoreReaderView: View {
+    let work: Work
+    let onDone: () -> Void
+
+    @Environment(DataProvider.self) private var dataProvider
+    @Environment(AudioPlayerManager.self) private var audioManager
+
+    @State private var piece: Piece
+    @State private var file: File
+    /// Instrument chosen when the reader was opened; kept across pieces.
+    private let instrument: String?
+    @State private var startAtEnd = false
+
+    init(piece: Piece, file: File, work: Work, onDone: @escaping () -> Void) {
+        self.work = work
+        self.onDone = onDone
+        self.instrument = file.instrumentName?.lowercased()
+        _piece = State(initialValue: piece)
+        _file = State(initialValue: file)
+    }
+
+    /// Pieces of the work (in album order) that have a PDF for the current instrument.
+    private var readablePieces: [(piece: Piece, file: File)] {
+        let liveWork = dataProvider.works.first(where: { $0.id == work.id }) ?? work
+        return liveWork.pieces.compactMap { p in
+            matchingPDF(in: p).map { (p, $0) }
+        }
+    }
+
+    private var currentIndex: Int? {
+        readablePieces.firstIndex(where: { $0.piece.id == piece.id })
+    }
+
+    private var previous: (piece: Piece, file: File)? {
+        guard let i = currentIndex, i > 0 else { return nil }
+        return readablePieces[i - 1]
+    }
+
+    private var next: (piece: Piece, file: File)? {
+        guard let i = currentIndex, i < readablePieces.count - 1 else { return nil }
+        return readablePieces[i + 1]
+    }
+
+    private var audioURL: URL? {
+        piece.files?.first(where: { $0.sourceType == .audio })?.storageURL
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .bottom) {
+                if let url = file.storageURL {
+                    PDFViewerView(
+                        url: url,
+                        title: piece.title,
+                        startAtEnd: startAtEnd,
+                        previousTitle: previous?.piece.title,
+                        nextTitle: next?.piece.title,
+                        onPrevious: { go(to: previous, startAtEnd: true) },
+                        onNext: { go(to: next, startAtEnd: false) }
+                    )
+                    .id(url)
+                    .ignoresSafeArea(edges: .bottom)
+                }
+
+                if audioManager.isLoaded {
+                    MiniPlayerBar(manager: audioManager)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done", action: onDone)
+                }
+                if !audioManager.isLoaded, let audioURL {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            audioManager.load(url: audioURL)
+                            audioManager.nowPlayingPiece = piece
+                            audioManager.nowPlayingWork = work
+                            audioManager.playPause()
+                        } label: {
+                            Image(systemName: "play.circle")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The PDF in `piece` for the reader's instrument (or its first PDF if no instrument is known).
+    private func matchingPDF(in piece: Piece) -> File? {
+        let pdfs = (piece.files ?? []).filter { $0.sourceType == .pdfScore && $0.storageURL != nil }
+        guard let instrument else { return pdfs.first }
+        return pdfs.first(where: { $0.instrumentName?.lowercased() == instrument })
+    }
+
+    private func go(to target: (piece: Piece, file: File)?, startAtEnd: Bool) {
+        guard let target else { return }
+        self.startAtEnd = startAtEnd
+        piece = target.piece
+        file = target.file
+
+        // Keep the audio in sync with the score being read (loaded, not auto-played).
+        if audioManager.nowPlayingPiece?.id != target.piece.id {
+            if let url = target.piece.files?.first(where: { $0.sourceType == .audio })?.storageURL {
+                audioManager.load(url: url)
+                audioManager.nowPlayingPiece = target.piece
+                audioManager.nowPlayingWork = work
+            } else {
+                audioManager.stop()
+                audioManager.nowPlayingPiece = nil
+            }
         }
     }
 }

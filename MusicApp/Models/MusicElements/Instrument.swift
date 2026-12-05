@@ -1,6 +1,6 @@
 import Foundation
 
-enum InstrumentFamily: String, Codable {
+enum InstrumentFamily: String, Codable, CaseIterable {
     case strings
     case woodwinds
     case brass
