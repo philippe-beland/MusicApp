@@ -1,11 +1,12 @@
 import SwiftUI
+import Supabase
 
 /// Side drawer for creating or editing a single `PartSection`
 /// (what one instrument plays in one section).
 struct PartSectionEditView: View {
     // Context
     let sectionId: UUID
-    let partId: UUID
+    let subPartId: UUID
     let partName: String
     let sectionLabel: String
     let sectionStartMeasure: Int?
@@ -38,7 +39,7 @@ struct PartSectionEditView: View {
 
     init(
         sectionId: UUID,
-        partId: UUID,
+        subPartId: UUID,
         partName: String,
         sectionLabel: String,
         sectionStartMeasure: Int?,
@@ -48,7 +49,7 @@ struct PartSectionEditView: View {
         onChange: @escaping () async -> Void
     ) {
         self.sectionId = sectionId
-        self.partId = partId
+        self.subPartId = subPartId
         self.partName = partName
         self.sectionLabel = sectionLabel
         self.sectionStartMeasure = sectionStartMeasure
@@ -61,7 +62,7 @@ struct PartSectionEditView: View {
         _endMeasure = State(initialValue: (existing?.endMeasure ?? sectionEndMeasure).map(String.init) ?? "")
         _selectedPatternId = State(initialValue: existing?.patternId)
         _transformationType = State(initialValue: existing?.transformationType)
-        _transformationDetail = State(initialValue: existing?.transformationDetail ?? "")
+        _transformationDetail = State(initialValue: existing?.transformationDetailText ?? "")
         _isCanonical = State(initialValue: existing?.isCanonical ?? false)
         _notes = State(initialValue: existing?.notes ?? "")
         _patterns = State(initialValue: patterns)
@@ -235,8 +236,7 @@ struct PartSectionEditView: View {
         let patternId = selectedPatternId
         // Transformation fields only make sense when a pattern is linked.
         let transformation = patternId != nil ? transformationType?.rawValue : nil
-        let detail = (patternId != nil && !transformationDetail.trimmingCharacters(in: .whitespaces).isEmpty)
-            ? transformationDetail : nil
+        let detail = patternId != nil ? AnyJSON.fromUserText(transformationDetail) : nil
         let canonical = patternId != nil ? isCanonical : false
         let cleanNotes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes
 
@@ -257,7 +257,7 @@ struct PartSectionEditView: View {
                 } else {
                     try await insertPartSection(PartSectionInsert(
                         section_id: sectionId,
-                        part_id: partId,
+                        sub_part_id: subPartId,
                         role: role.rawValue,
                         start_measure: Int(startMeasure),
                         end_measure: Int(endMeasure),

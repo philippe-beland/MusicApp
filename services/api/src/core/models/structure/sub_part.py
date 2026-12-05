@@ -1,12 +1,11 @@
 from enum import StrEnum
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-if TYPE_CHECKING:
-    from src.core.models.music_elements.instrument import Instrument
-    from src.core.models.music_elements.instrument_variant import InstrumentVariant
+from src.core.models.music_elements.instrument import Instrument
+from src.core.models.music_elements.instrument_variant import InstrumentVariant
 
 
 class Processing(StrEnum):
@@ -46,9 +45,9 @@ class SubPart(BaseModel):
 
     # Transient — carries the resolved Instrument during the parse→DB pipeline.
     # Not stored in sub_part; lives on the parent Part in the DB.
-    instrument: Optional["Instrument"] = Field(default=None, exclude=True)
+    instrument: Optional[Instrument] = Field(default=None, exclude=True)
     # Transient — carries the matched variant hint during parsing.
-    instrument_variant: Optional["InstrumentVariant"] = Field(default=None, exclude=True)
+    instrument_variant: Optional[InstrumentVariant] = Field(default=None, exclude=True)
 
     def __repr__(self) -> str:
         return f"SubPart(id={self.id}, name={self.name!r}, piece_id={self.piece_id})"

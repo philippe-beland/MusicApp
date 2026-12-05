@@ -6,7 +6,7 @@ import SwiftUI
 struct AnalysisMatrixView: View {
     let piece: Piece
 
-    @State private var parts: [Part] = []
+    @State private var parts: [SubPart] = []
     @State private var patterns: [MusicalPattern] = []
     @State private var partSections: [PartSection] = []
     @State private var chords: [ChordAnnotation] = []
@@ -52,7 +52,7 @@ struct AnalysisMatrixView: View {
             .sheet(item: $editTarget) { target in
                 PartSectionEditView(
                     sectionId: target.section.id,
-                    partId: target.part.id,
+                    subPartId: target.part.id,
                     partName: target.part.displayName,
                     sectionLabel: sectionLabel(target.section),
                     sectionStartMeasure: target.section.startMeasure,
@@ -139,7 +139,7 @@ struct AnalysisMatrixView: View {
         }
     }
 
-    private func partHeader(_ part: Part) -> some View {
+    private func partHeader(_ part: SubPart) -> some View {
         VStack(spacing: 2) {
             Image(systemName: "music.note")
                 .font(.caption)
@@ -261,9 +261,9 @@ struct AnalysisMatrixView: View {
 
     // MARK: - Matrix cell
 
-    private func matrixCell(_ section: Section, _ part: Part) -> some View {
+    private func matrixCell(_ section: Section, _ part: SubPart) -> some View {
         let cellPS = partSections
-            .filter { $0.sectionId == section.id && $0.partId == part.id }
+            .filter { $0.sectionId == section.id && $0.subPartId == part.id }
             .sorted { ($0.startMeasure ?? 0, $0.id.uuidString) < ($1.startMeasure ?? 0, $1.id.uuidString) }
 
         return VStack(spacing: 3) {
@@ -332,13 +332,13 @@ struct AnalysisMatrixView: View {
         return section.sectionType.displayName
     }
 
-    private func openCreate(_ section: Section, _ part: Part) {
+    private func openCreate(_ section: Section, _ part: SubPart) {
         editTarget = PartSectionEditTarget(section: section, part: part, existing: nil)
     }
 
     private func openEdit(_ ps: PartSection) {
         guard let section = sections.first(where: { $0.id == ps.sectionId }),
-              let part = parts.first(where: { $0.id == ps.partId }) else { return }
+              let part = parts.first(where: { $0.id == ps.subPartId }) else { return }
         editTarget = PartSectionEditTarget(section: section, part: part, existing: ps)
     }
 
@@ -348,7 +348,7 @@ struct AnalysisMatrixView: View {
         isLoading = true
         errorMessage = nil
         do {
-            async let p = fetchParts(pieceId: piece.id)
+            async let p = fetchSubParts(pieceId: piece.id)
             async let pat = fetchMusicalPatterns()
             async let ps = fetchPartSections(sectionIds: sectionIds)
             async let ch = fetchChordAnnotations(sectionIds: sectionIds)
@@ -363,7 +363,7 @@ struct AnalysisMatrixView: View {
     }
 
     private func reloadParts() async {
-        do { parts = try await fetchParts(pieceId: piece.id) }
+        do { parts = try await fetchSubParts(pieceId: piece.id) }
         catch { errorMessage = error.localizedDescription }
     }
 
@@ -383,15 +383,21 @@ struct AnalysisMatrixView: View {
     }
 
     private func addPart(_ instrument: String) {
-        let trimmed = instrument.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
+        guard let name = instrument.trimmedOrNil else { return }
         Task {
             do {
-                try await insertPart(PartInsert(
+                guard let workId = try await fetchWorkId(pieceId: piece.id) else {
+                    errorMessage = "This piece isn’t linked to a work."
+                    return
+                }
+                // Link the Work-level Part to a known instrument when the name matches one.
+                let instrumentId = try await fetchInstruments().first { $0.matches(name) }?.id
+                let part = try await findOrCreatePart(workId: workId, name: name, instrumentId: instrumentId)
+                try await insertSubPart(SubPartInsert(
+                    part_id: part.id,
                     piece_id: piece.id,
-                    instrument: trimmed,
-                    name: nil,
-                    order_index: parts.count
+                    name: name,
+                    order_index: (parts.map(\.orderIndex).max() ?? -1) + 1
                 ))
                 await reloadParts()
             } catch {
@@ -400,10 +406,10 @@ struct AnalysisMatrixView: View {
         }
     }
 
-    private func removePart(_ part: Part) {
+    private func removePart(_ part: SubPart) {
         Task {
             do {
-                try await deletePart(id: part.id)
+                try await deleteSubPart(id: part.id)
                 await reloadParts()
                 await reloadAnnotations()
             } catch {
@@ -449,7 +455,7 @@ struct AnalysisMatrixView: View {
 private struct PartSectionEditTarget: Identifiable {
     let id = UUID()
     let section: Section
-    let part: Part
+    let part: SubPart
     let existing: PartSection?
 }
 

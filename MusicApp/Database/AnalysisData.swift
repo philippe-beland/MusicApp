@@ -3,37 +3,6 @@ import Supabase
 
 // MARK: - Row DTOs (match SQL schema exactly)
 
-struct PartRow: Codable, Sendable {
-    let id: UUID
-    let piece_id: UUID?
-    let name: String?
-    let instrument: String?
-    let staff_count: Int?
-    let musicxml_part_id: String?
-    let order_index: Int?
-}
-
-struct PartSectionRow: Codable, Sendable {
-    let id: UUID
-    let section_id: UUID
-    let part_id: UUID
-    let analysis_layer_id: UUID?
-    let pattern_id: UUID?
-    let start_measure: Int?
-    let end_measure: Int?
-    let start_beat: Float?
-    let end_beat: Float?
-    let start_time_ms: Int?
-    let end_time_ms: Int?
-    let role: String?
-    let transformation_type: String?
-    let transformation_detail: String?
-    let is_canonical: Bool?
-    let narrative_function: String?
-    let confidence: Float?
-    let notes: String?
-}
-
 struct ChordAnnotationRow: Codable, Sendable {
     let id: UUID
     let section_id: UUID
@@ -63,45 +32,6 @@ struct MusicalPatternRow: Codable, Sendable {
 }
 
 // MARK: - Row → Model Mapping
-
-extension PartRow {
-    func toPart() -> Part {
-        Part(
-            id: id,
-            pieceId: piece_id,
-            name: name,
-            instrument: instrument,
-            staffCount: staff_count,
-            musicXMLPartId: musicxml_part_id,
-            orderIndex: order_index
-        )
-    }
-}
-
-extension PartSectionRow {
-    func toPartSection() -> PartSection {
-        PartSection(
-            id: id,
-            sectionId: section_id,
-            partId: part_id,
-            analysisLayerId: analysis_layer_id,
-            patternId: pattern_id,
-            startMeasure: start_measure,
-            endMeasure: end_measure,
-            startBeat: start_beat,
-            endBeat: end_beat,
-            startTimeMs: start_time_ms,
-            endTimeMs: end_time_ms,
-            role: role.flatMap { PartRole(rawValue: $0) },
-            transformationType: transformation_type.flatMap { TransformationType(rawValue: $0) },
-            transformationDetail: transformation_detail,
-            isCanonical: is_canonical ?? false,
-            narrativeFunction: narrative_function.flatMap { NarrativeFunction(rawValue: $0) },
-            confidence: confidence ?? 1.0,
-            notes: notes
-        )
-    }
-}
 
 extension ChordAnnotationRow {
     func toChordAnnotation() -> ChordAnnotation {
@@ -142,29 +72,41 @@ extension MusicalPatternRow {
 
 // MARK: - Fetch Functions
 
-func fetchParts(pieceId: UUID) async throws -> [Part] {
-    let rows: [PartRow] = try await supabase
+/// Piece-level tracks (the grid columns), with their Work-level `Part`, instrument,
+/// variant and tuning joined in.
+func fetchSubParts(pieceId: UUID) async throws -> [SubPart] {
+    let rows: [SubPart] = try await supabase
         .schema("music")
-        .from("part")
-        .select()
+        .from("sub_part")
+        .select("*, part(*, instrument(*, instrument_family(*))), instrument_variant(*), tuning(*)")
         .eq("piece_id", value: pieceId)
+        .order("order_index")
         .execute()
         .value
     return rows
-        .map { $0.toPart() }
-        .sorted { ($0.orderIndex ?? 0) < ($1.orderIndex ?? 0) }
+}
+
+func fetchInstruments() async throws -> [Instrument] {
+    let rows: [Instrument] = try await supabase
+        .schema("music")
+        .from("instrument")
+        .select("*, instrument_family(*)")
+        .order("name")
+        .execute()
+        .value
+    return rows
 }
 
 func fetchPartSections(sectionIds: [UUID]) async throws -> [PartSection] {
     guard !sectionIds.isEmpty else { return [] }
-    let rows: [PartSectionRow] = try await supabase
+    let rows: [PartSection] = try await supabase
         .schema("music")
         .from("part_section")
         .select()
         .in("section_id", values: sectionIds.map { $0.uuidString })
         .execute()
         .value
-    return rows.map { $0.toPartSection() }
+    return rows
 }
 
 func fetchChordAnnotations(sectionIds: [UUID]) async throws -> [ChordAnnotation] {
@@ -194,21 +136,27 @@ func fetchMusicalPatterns() async throws -> [MusicalPattern] {
 // MARK: - Insert / Update DTOs
 
 struct PartInsert: Codable, Sendable {
-    var piece_id: UUID
-    var instrument: String?
+    var work_id: UUID
     var name: String?
-    var order_index: Int?
+    var instrument_id: UUID?
+}
+
+struct SubPartInsert: Codable, Sendable {
+    var part_id: UUID
+    var piece_id: UUID
+    var name: String?
+    var order_index: Int
 }
 
 struct PartSectionInsert: Codable, Sendable {
     var section_id: UUID
-    var part_id: UUID
+    var sub_part_id: UUID
     var role: String?
     var start_measure: Int?
     var end_measure: Int?
     var pattern_id: UUID?
     var transformation_type: String?
-    var transformation_detail: String?
+    var transformation_detail: AnyJSON?
     var is_canonical: Bool
     var narrative_function: String?
     var notes: String?
@@ -220,7 +168,7 @@ struct PartSectionUpdate: Codable, Sendable {
     var end_measure: Int?
     var pattern_id: UUID?
     var transformation_type: String?
-    var transformation_detail: String?
+    var transformation_detail: AnyJSON?
     var is_canonical: Bool?
     var narrative_function: String?
     var notes: String?
@@ -244,21 +192,58 @@ struct MusicalPatternInsert: Codable, Sendable {
 
 // MARK: - Mutation Functions
 
-func insertPart(_ part: PartInsert) async throws {
-    try await supabase
+/// Finds the Work-level `Part` named `name` (case-insensitive) or creates it, then returns it.
+func findOrCreatePart(workId: UUID, name: String, instrumentId: UUID?) async throws -> Part {
+    let existing: [Part] = try await supabase
         .schema("music")
         .from("part")
-        .insert(part)
+        .select()
+        .eq("work_id", value: workId)
+        .ilike("name", pattern: name)
+        .limit(1)
+        .execute()
+        .value
+    if let part = existing.first { return part }
+
+    return try await supabase
+        .schema("music")
+        .from("part")
+        .insert(PartInsert(work_id: workId, name: name, instrument_id: instrumentId))
+        .select()
+        .single()
+        .execute()
+        .value
+}
+
+func insertSubPart(_ subPart: SubPartInsert) async throws {
+    try await supabase
+        .schema("music")
+        .from("sub_part")
+        .insert(subPart)
         .execute()
 }
 
-func deletePart(id: UUID) async throws {
+/// Deleting a sub-part cascades to its `part_section` rows; the Work-level `Part` is kept.
+func deleteSubPart(id: UUID) async throws {
     try await supabase
         .schema("music")
-        .from("part")
+        .from("sub_part")
         .delete()
         .eq("id", value: id)
         .execute()
+}
+
+func fetchWorkId(pieceId: UUID) async throws -> UUID? {
+    struct Row: Decodable { let work_id: UUID? }
+    let row: Row = try await supabase
+        .schema("music")
+        .from("piece")
+        .select("work_id")
+        .eq("id", value: pieceId)
+        .single()
+        .execute()
+        .value
+    return row.work_id
 }
 
 func insertPartSection(_ partSection: PartSectionInsert) async throws {
