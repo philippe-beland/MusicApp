@@ -4,6 +4,7 @@ struct SettingsView: View {
     @Environment(AuthManager.self) private var auth
     @Environment(DataProvider.self) private var dataProvider
     @State private var isRefreshing = false
+    @State private var showScoreSpike = false
 
     private var pieces: [Piece] {
         dataProvider.works.flatMap(\.pieces)
@@ -32,6 +33,12 @@ struct SettingsView: View {
                     }
                     .cardSurface(cornerRadius: 10)
 
+                    // TEMPORARY: swift-sheet-music spike (remove after Phase 0)
+                    SettingsActionRow(title: "Score Spike (MusicXML / MuseScore)") {
+                        showScoreSpike = true
+                    }
+                    .cardSurface(cornerRadius: 10)
+
                     // Account group
                     Button(role: .destructive) {
                         Task { await auth.signOut() }
@@ -55,6 +62,13 @@ struct SettingsView: View {
             }
             .background(Theme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .fullScreenCover(isPresented: $showScoreSpike) {
+                ScoreSpikeView()
+                    .overlay(alignment: .topLeading) {
+                        Button("Close") { showScoreSpike = false }
+                            .padding()
+                    }
+            }
         }
     }
 

@@ -21,7 +21,7 @@ struct PieceDetailView: View {
     @State private var dLibrettist = ""
     @State private var dCopyright = ""
     @State private var dModalFlavor = ""
-    @State private var dDifficulty = ""
+    @State private var dDifficulty: String?
     @State private var dScene = ""
     @State private var dTimecode = ""
     @State private var dKey = ""
@@ -120,6 +120,14 @@ struct PieceDetailView: View {
 
     // MARK: - Inline editing
 
+    /// "120" for whole tempos, "120.5" otherwise — never truncates the stored value.
+    private static func formatTempo(_ bpm: Double) -> String {
+        bpm.formatted(.number.precision(.fractionLength(0...2)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
+    }
+
+    /// Codes of the `difficulty_level` catalog (the column is a foreign key to it); nil clears the value.
+    private static let difficultyOptions: [String?] = [nil, "beginner", "intermediate", "advanced", "expert"]
+
     /// Edit-mode counterpart of the details tab: same 2-column card layout,
     /// but every value is a bordered field.
     private var editContent: some View {
@@ -127,10 +135,12 @@ struct PieceDetailView: View {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 EditField(label: "Key", text: $dKey, placeholder: "e.g. E minor")
                 EditField(label: "Mode", text: $dModalFlavor, placeholder: "e.g. dorian")
-                EditField(label: "Tempo (BPM)", text: $dTempo, keyboard: .numberPad)
+                EditField(label: "Tempo (BPM)", text: $dTempo, keyboard: .decimalPad)
                 EditField(label: "Time", text: $dTime, placeholder: "e.g. 4/4")
                 EditField(label: "Form", text: $dForm, placeholder: "e.g. AABA")
-                EditField(label: "Difficulty", text: $dDifficulty)
+                EditPickerField(label: "Difficulty", options: Self.difficultyOptions, selection: $dDifficulty) {
+                    $0?.capitalized ?? "—"
+                }
                 EditField(label: "Track №", text: $dPieceNumber, keyboard: .numberPad)
                 durationField
             }
@@ -188,12 +198,12 @@ struct PieceDetailView: View {
         dLibrettist = p.librettist ?? ""
         dCopyright = p.copyright ?? ""
         dModalFlavor = p.modalFlavor ?? ""
-        dDifficulty = p.difficultyLevel ?? ""
+        dDifficulty = p.difficultyLevel
         dScene = p.sceneDescription ?? ""
         dTimecode = p.timecode ?? ""
         dKey = p.keySignature ?? ""
         dTime = p.timeSignature ?? ""
-        dTempo = p.tempoBPM.map { String(Int($0)) } ?? ""
+        dTempo = p.tempoBPM.map(Self.formatTempo) ?? ""
         let totalSeconds = (p.durationMS ?? 0) / 1000
         dDurMin = p.durationMS == nil ? "" : String(totalSeconds / 60)
         dDurSec = p.durationMS == nil ? "" : String(totalSeconds % 60)
@@ -224,16 +234,15 @@ struct PieceDetailView: View {
                     key_signature: dKey.trimmedOrNil,
                     modal_flavor: dModalFlavor.trimmedOrNil,
                     time_signature: dTime.trimmedOrNil,
-                    tempo_bpm: Double(dTempo.trimmed),
+                    tempo_bpm: Double(dTempo.trimmed.replacingOccurrences(of: ",", with: ".")),
                     duration_ms: draftDurationMS,
-                    difficulty_level: dDifficulty.trimmedOrNil,
+                    difficulty_level: dDifficulty,
                     feel: dFeel.trimmedOrNil,
                     form: dForm.trimmedOrNil,
                     scene_description: dScene.trimmedOrNil,
                     time_code: dTimecode.trimmedOrNil
                 )
-                try await updatePiece(id: livePiece.id, update: update)
-                await dataProvider.loadAll()
+                try await dataProvider.updatePieceFields(id: livePiece.id, update: update)
                 isEditing = false
             } catch {
                 editError = error.localizedDescription
@@ -244,13 +253,22 @@ struct PieceDetailView: View {
 
     // MARK: - Details tab
 
+    /// The specific genre with its root category, e.g. "Thrash Metal · Rock".
+    private var genreText: String? {
+        guard let name = livePiece.genreName else { return livePiece.genre?.displayName }
+        if let root = livePiece.genre, root.displayName.caseInsensitiveCompare(name) != .orderedSame {
+            return "\(name) · \(root.displayName)"
+        }
+        return name
+    }
+
     private var detailsTab: some View {
         // Every editable field is shown, nil values as "—", so gaps are visible.
         VStack(alignment: .leading, spacing: 16) {
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                 DetailCard(label: "Key", value: livePiece.keySignature)
                 DetailCard(label: "Mode", value: livePiece.modalFlavor)
-                DetailCard(label: "Tempo", value: livePiece.tempoBPM.map { "\(Int($0)) BPM" })
+                DetailCard(label: "Tempo", value: livePiece.tempoBPM.map { "\(Self.formatTempo($0)) BPM" })
                 DetailCard(label: "Time", value: livePiece.timeSignature)
                 DetailCard(label: "Form", value: livePiece.form)
                 DetailCard(label: "Difficulty", value: livePiece.difficultyLevel)
@@ -266,10 +284,17 @@ struct PieceDetailView: View {
                 MetadataRow(label: "Composer", value: livePiece.composer)
                 MetadataRow(label: "Librettist", value: livePiece.librettist)
                 MetadataRow(label: "Copyright", value: livePiece.copyright)
+                ForEach(livePiece.credits ?? []) { credit in
+                    MetadataRow(
+                        label: [credit.role.capitalized, credit.instrument?.name].compactMap { $0 }.joined(separator: " · "),
+                        value: credit.displayName
+                    )
+                }
             }
 
             VStack(alignment: .leading, spacing: 10) {
                 SectionHeaderLabel(title: "Details")
+                MetadataRow(label: "Genre", value: genreText)
                 MetadataRow(label: "Language", value: livePiece.language)
                 MetadataRow(label: "Feel", value: livePiece.feel)
             }
@@ -317,7 +342,11 @@ struct PieceDetailView: View {
                     ForEach(sections) { section in
                         SectionRowView(section: section, depth: 0, onDelete: { sectionId in
                             Task {
-                                try? await deleteSection(id: sectionId)
+                                do {
+                                    try await deleteSection(id: sectionId)
+                                } catch {
+                                    dataProvider.report(error, while: "delete the section")
+                                }
                                 await dataProvider.loadAll()
                             }
                         }, onSeek: { ms in
@@ -341,7 +370,7 @@ struct PieceDetailView: View {
                 ))
                 await dataProvider.loadAll()
             } catch {
-                print("[Section] Failed to add section: \(error)")
+                dataProvider.report(error, while: "add the section")
             }
         }
     }
@@ -617,13 +646,15 @@ struct PieceStatusRow: View {
                                     .stroke(item.isOn ? Color.clear : Theme.tertiaryText.opacity(0.5), lineWidth: 1.5)
                             )
                         Text(item.label)
-                            .font(.sans(9))
+                            .font(.sans(10))
                             .foregroundStyle(item.isOn ? Theme.primaryText : Theme.tertiaryText)
                     }
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(item.label)
+                .accessibilityValue(item.isOn ? "Done" : "Not done")
             }
         }
         .padding(.vertical, 12)
@@ -634,7 +665,12 @@ struct PieceStatusRow: View {
         var updated = piece
         updated[keyPath: keyPath].toggle()
         Task {
-            try? await dataProvider.savePiece(updated)
+            do {
+                try await dataProvider.savePiece(updated)
+            } catch {
+                // savePiece has already rolled the change back.
+                dataProvider.report(error, while: "update the piece")
+            }
         }
     }
 }
@@ -645,33 +681,41 @@ struct StatusFilterBar: View {
     @Environment(DataProvider.self) private var dataProvider
 
     var body: some View {
-        HStack(spacing: 8) {
-            ForEach(PieceStatusFilter.allCases, id: \.self) { filter in
-                let isActive = dataProvider.activeFilters.contains(filter)
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        if isActive {
-                            dataProvider.activeFilters.remove(filter)
-                        } else {
-                            dataProvider.activeFilters.insert(filter)
+        VStack(alignment: .leading, spacing: 8) {
+            // Selecting a status HIDES pieces that already have it, leaving what's still to do.
+            Text(dataProvider.isFiltering ? "Hiding pieces already…" : "Hide pieces already…")
+                .font(.sans(11))
+                .foregroundStyle(Theme.secondaryText)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(PieceStatusFilter.allCases, id: \.self) { filter in
+                        let isActive = dataProvider.activeFilters.contains(filter)
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                if isActive {
+                                    dataProvider.activeFilters.remove(filter)
+                                } else {
+                                    dataProvider.activeFilters.insert(filter)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: filter.icon)
+                                    .font(.body)
+                                Text(filter.label)
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(isActive ? AnyShapeStyle(filter.color.opacity(0.15)) : AnyShapeStyle(.fill.quaternary))
+                            .foregroundStyle(isActive ? filter.color : .secondary)
+                            .clipShape(Capsule())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isActive ? .isSelected : [])
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: filter.icon)
-                            .font(.body)
-                        if isActive {
-                            Text(filter.label)
-                                .font(.caption.weight(.medium))
-                        }
-                    }
-                    .padding(.horizontal, isActive ? 12 : 10)
-                    .padding(.vertical, 8)
-                    .background(isActive ? AnyShapeStyle(filter.color.opacity(0.15)) : AnyShapeStyle(.fill.quaternary))
-                    .foregroundStyle(isActive ? filter.color : .secondary)
-                    .clipShape(Capsule())
                 }
-                .buttonStyle(.plain)
             }
         }
     }

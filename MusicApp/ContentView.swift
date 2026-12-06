@@ -45,6 +45,8 @@ struct SectionSwitchButton: View {
 
 struct ContentView: View {
     @Environment(AudioPlayerManager.self) private var audioManager
+    @Environment(DataProvider.self) private var dataProvider
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showingFullPlayer = false
     @State private var section: AppSection = .library
 
@@ -60,6 +62,8 @@ struct ContentView: View {
                 }
             }
             .padding(.bottom, audioManager.isLoaded ? 72 : 0)
+            // Theme fonts are sized when created, so rebuild the screens when the text size changes.
+            .id(dynamicTypeSize)
 
             if audioManager.isLoaded {
                 VStack(spacing: 0) {
@@ -70,6 +74,14 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: audioManager.isLoaded)
+        .alert("Something went wrong", isPresented: Binding(
+            get: { dataProvider.actionError != nil },
+            set: { if !$0 { dataProvider.actionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(dataProvider.actionError ?? "")
+        }
         .sheet(isPresented: $showingFullPlayer) {
             NowPlayingView(manager: audioManager)
                 .presentationDragIndicator(.visible)

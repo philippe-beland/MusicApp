@@ -47,6 +47,7 @@ struct WorkDetailView: View {
     @State private var dReleaseDate = Date()
     @State private var dHasReleaseDate = false
     @State private var dOpus = ""
+    @State private var dCatalogue = ""
     @State private var dLabel = ""
     @State private var dProducer = ""
     @State private var dStudio = ""
@@ -66,7 +67,7 @@ struct WorkDetailView: View {
     }
 
     private var pieceLabel: String {
-        work.workType == .symphony ? "Movements" : "Tracks"
+        liveWork.workType == .symphony ? "Movements" : "Tracks"
     }
 
     var body: some View {
@@ -75,10 +76,10 @@ struct WorkDetailView: View {
                 // Artwork + info header
                 VStack(spacing: 10) {
                     HueArtwork(
-                        hue: Theme.stableHue(for: work.title),
+                        hue: Theme.stableHue(for: liveWork.title),
                         size: 96,
                         cornerRadius: 10,
-                        imageURL: work.artworkURL
+                        imageURL: liveWork.artworkURL
                     )
 
                     VStack(spacing: 4) {
@@ -91,20 +92,20 @@ struct WorkDetailView: View {
                                 .padding(.vertical, 8)
                                 .editSurface()
                         } else {
-                            Text(work.title)
+                            Text(liveWork.title)
                                 .font(.serif(20, .bold))
                                 .foregroundStyle(Theme.primaryText)
                                 .multilineTextAlignment(.center)
                         }
-                        Text(work.artist.name)
+                        Text(liveWork.artist.name)
                             .font(.sans(12))
                             .foregroundStyle(Theme.secondaryText)
                     }
 
                     if !isEditing {
                         HStack(spacing: 6) {
-                            PillTag(text: work.workType.rawValue.capitalized)
-                            if let opus = work.opus, !opus.isEmpty {
+                            PillTag(text: liveWork.workType.rawValue.capitalized)
+                            if let opus = liveWork.opus, !opus.isEmpty {
                                 PillTag(text: opus)
                             }
                         }
@@ -118,8 +119,13 @@ struct WorkDetailView: View {
                     editContent
                 } else {
                     // Premiere card (classical forms, or whenever data exists)
-                    if work.workType.showsClassicalFields || work.premiereDate != nil || work.premiereLocation != nil {
-                        WorkPremiereCard(work: work)
+                    if liveWork.workType.showsClassicalFields || liveWork.premiereDate != nil || liveWork.premiereLocation != nil {
+                        WorkPremiereCard(work: liveWork)
+                    }
+
+                    // Credited artists beyond the single composer already shown in the header
+                    if liveWork.artists.count > 1 || liveWork.artists.first.map({ $0.role != .composer }) == true {
+                        WorkArtistsSection(artists: liveWork.artists)
                     }
 
                     // Pieces / movements
@@ -143,7 +149,7 @@ struct WorkDetailView: View {
                     }
 
                     // Additional metadata (label, producer, awards, notes, …)
-                    WorkMetadataSection(work: work)
+                    WorkMetadataSection(work: liveWork)
                 }
             }
             .padding(.horizontal, 20)
@@ -176,7 +182,7 @@ struct WorkDetailView: View {
             }
         }
         .sheet(isPresented: $showingNewPiece) {
-            NewPieceView(work: work)
+            NewPieceView(work: liveWork)
         }
     }
 
@@ -194,6 +200,7 @@ struct WorkDetailView: View {
                 releaseDateField
                 if dWorkType.showsClassicalFields {
                     EditField(label: "Opus", text: $dOpus)
+                    EditField(label: "Catalogue", text: $dCatalogue, placeholder: "e.g. BWV 1007")
                 }
                 if dWorkType.showsRecordingFields {
                     EditField(label: "Label", text: $dLabel)
@@ -251,6 +258,7 @@ struct WorkDetailView: View {
         dReleaseDate = w.releaseDate ?? Date()
         dHasReleaseDate = w.releaseDate != nil
         dOpus = w.opus ?? ""
+        dCatalogue = w.catalogueNumber ?? ""
         dLabel = w.label ?? ""
         dProducer = w.producer ?? ""
         dStudio = w.recordingStudio ?? ""
@@ -274,6 +282,7 @@ struct WorkDetailView: View {
                 updated.country = dCountry.trimmedOrNil
                 updated.releaseDate = dHasReleaseDate ? dReleaseDate : nil
                 updated.opus = dOpus.trimmedOrNil
+                updated.catalogueNumber = dCatalogue.trimmedOrNil
                 updated.label = dLabel.trimmedOrNil
                 updated.producer = dProducer.trimmedOrNil
                 updated.recordingStudio = dStudio.trimmedOrNil
@@ -288,6 +297,48 @@ struct WorkDetailView: View {
                 editError = error.localizedDescription
             }
             isSaving = false
+        }
+    }
+}
+
+// MARK: - Credited artists
+
+struct WorkArtistsSection: View {
+    let artists: [WorkArtist]
+    @Environment(DataProvider.self) private var dataProvider
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeaderLabel(title: "Artists", count: artists.count)
+
+            VStack(spacing: 4) {
+                ForEach(artists) { credit in
+                    NavigationLink {
+                        ArtistDetailView(
+                            artist: credit.artist,
+                            works: dataProvider.works.filter { $0.artists.contains { $0.artistId == credit.artistId } }
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            HueAvatar(hue: Theme.stableHue(for: credit.artist.name),
+                                      initials: String(credit.artist.name.prefix(1)).uppercased(), size: 28)
+                            Text(credit.artist.name)
+                                .font(.sans(15))
+                                .foregroundStyle(Theme.primaryText)
+                            Spacer()
+                            Text(credit.role.displayName)
+                                .font(.mono(10, .medium))
+                                .foregroundStyle(Theme.secondaryText)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.tertiaryText)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 }
@@ -361,6 +412,9 @@ struct WorkMetadataSection: View {
                 MetadataRow(label: "Country", value: work.country)
                 if shows(work.workType.showsClassicalFields, work.opus) {
                     MetadataRow(label: "Opus", value: work.opus)
+                }
+                if shows(work.workType.showsClassicalFields, work.catalogueNumber) {
+                    MetadataRow(label: "Catalogue", value: work.catalogueNumber)
                 }
                 if shows(work.workType.showsRecordingFields, work.label) {
                     MetadataRow(label: "Label", value: work.label)

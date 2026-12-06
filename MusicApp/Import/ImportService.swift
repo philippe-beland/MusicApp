@@ -63,7 +63,10 @@ enum ImportService {
         }
 
         // 3. Fill piece fields the library doesn't have yet (existing values always win).
-        try await fillPieceMetadata(id: pieceId, existing: existing, content: content)
+        // A failed genre lookup must never fail the import, so it just leaves genre_id unset.
+        let genreId = existing?.genreId == nil
+            ? try? await resolveGenreId(tag: content.genre, workId: work.id) : nil
+        try await fillPieceMetadata(id: pieceId, existing: existing, content: content, genreId: genreId)
 
         // 4. Upload + file row.
         let storageURL = try await BunnyStorage.upload(
@@ -101,7 +104,7 @@ enum ImportService {
     }
 
     private static func fillPieceMetadata(
-        id: UUID, existing: Piece?, content: FileContentMetadata
+        id: UUID, existing: Piece?, content: FileContentMetadata, genreId: UUID?
     ) async throws {
         var update = PieceUpdate()
         var changed = false
@@ -113,12 +116,40 @@ enum ImportService {
         fill(existing?.librettist, content.librettist?.trimmedOrNil) { update.librettist = $0 }
         fill(existing?.copyright, content.copyright?.trimmedOrNil) { update.copyright = $0 }
         fill(existing?.isrc, content.isrc) { update.isrc = $0 }
+        fill(existing?.genreId, genreId) { update.genre_id = $0 }
         fill(existing?.keySignature, content.keySignature) { update.key_signature = $0 }
         fill(existing?.timeSignature, content.timeSignature) { update.time_signature = $0 }
         fill(existing?.tempoBPM, content.tempoBPM) { update.tempo_bpm = $0 }
         fill(existing?.durationMS, content.durationMS) { update.duration_ms = $0 }
         guard changed else { return }
         try await updatePiece(id: id, update: update)
+    }
+
+    // MARK: Genre
+
+    /// Tag spellings that don't match a genre name or slug directly.
+    private static let genreAliases: [String: String] = [
+        "soundtrack": "film-score", "score": "film-score", "film": "film-score", "ost": "film-score",
+        "hard rock": "rock", "classic rock": "rock", "alternative": "alternative-rock",
+        "prog rock": "progressive-rock", "prog": "progressive-rock", "electronica": "electronic",
+    ]
+
+    /// The genre for a piece: the file's genre tag matched to the `genre` tree by name or slug,
+    /// else the genre another piece of the same work already has (so scores and PDFs without
+    /// tags join their album). Returns nil rather than guessing.
+    private static func resolveGenreId(tag: String?, workId: UUID) async throws -> UUID? {
+        if let key = tag?.trimmed.lowercased(), !key.isEmpty {
+            let genres: [GenreRow] = try await fetchAllRows("genre")
+            let slug = genreAliases[key] ?? key.replacingOccurrences(of: " ", with: "-")
+            if let match = genres.first(where: { $0.name.lowercased() == key || $0.slug == slug }) {
+                return match.id
+            }
+        }
+        struct GenreRef: Decodable { let genreId: UUID?; enum CodingKeys: String, CodingKey { case genreId = "genre_id" } }
+        let siblings: [GenreRef] = try await supabase.schema("music").from("piece")
+            .select("genre_id").eq("work_id", value: workId).not("genre_id", operator: .is, value: "null")
+            .limit(1).execute().value
+        return siblings.first?.genreId
     }
 
     // MARK: Find or create

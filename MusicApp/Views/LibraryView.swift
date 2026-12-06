@@ -9,56 +9,111 @@ struct LibraryView: View {
     @State private var showingNewArtist = false
     @State private var showingImport = false
     @State private var showingSettings = false
+    @State private var artistSort: ArtistSort = .name
+    @State private var jumpTarget: String?
 
     private var isSearching: Bool { !searchText.isEmpty }
 
     // MARK: Genre → artist grouping (a genre is present only if it has artists)
 
-    private var genresWithArtists: [Genre] {
-        Genre.allCases.filter { !artists(in: $0).isEmpty }
+    enum ArtistSort: String, CaseIterable, Identifiable {
+        case name = "Name"
+        case workCount = "Most works"
+        case recent = "Recently listened"
+        var id: String { rawValue }
     }
 
-    private func works(in genre: Genre) -> [Work] {
-        dataProvider.filteredWorks.filter { $0.genre == genre }
+    private struct GenreGroup {
+        let genre: Genre
+        let artists: [Artist]
     }
 
-    private func artists(in genre: Genre) -> [Artist] {
-        let ids = Set(works(in: genre).map { $0.artist.id })
-        return dataProvider
-            .filteredArtists(from: dataProvider.artists, works: dataProvider.filteredWorks)
-            .filter { ids.contains($0.id) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    /// One pass over the (filtered) works builds every genre's artist list, already sorted.
+    private func genreGroups() -> [GenreGroup] {
+        let works = dataProvider.filteredWorks
+        let known = Dictionary(dataProvider.artists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var ids: [Genre: Set<UUID>] = [:]
+        var byId: [UUID: Artist] = [:]
+        var workCounts: [UUID: Int] = [:]
+        var lastListened: [UUID: Date] = [:]
+
+        for work in works {
+            let artist = work.artist
+            ids[work.genre, default: []].insert(artist.id)
+            byId[artist.id] = known[artist.id] ?? artist
+            workCounts[artist.id, default: 0] += 1
+            if let date = work.pieces.compactMap({ dataProvider.listenedAt[$0.id] }).max() {
+                lastListened[artist.id] = max(lastListened[artist.id] ?? .distantPast, date)
+            }
+        }
+
+        func byName(_ a: Artist, _ b: Artist) -> Bool {
+            a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+
+        return Genre.allCases.compactMap { genre in
+            guard let set = ids[genre] else { return nil }
+            let artists = set.compactMap { byId[$0] }.sorted { a, b in
+                switch artistSort {
+                case .name:
+                    return byName(a, b)
+                case .workCount:
+                    let (x, y) = (workCounts[a.id] ?? 0, workCounts[b.id] ?? 0)
+                    return x != y ? x > y : byName(a, b)
+                case .recent:
+                    let (x, y) = (lastListened[a.id] ?? .distantPast, lastListened[b.id] ?? .distantPast)
+                    return x != y ? x > y : byName(a, b)
+                }
+            }
+            return GenreGroup(genre: genre, artists: artists)
+        }
+    }
+
+    /// Index letter for an artist name: diacritics folded (Ólafur → O), non-letters grouped under "#".
+    private func indexLetter(for name: String) -> String {
+        let first = String(name.prefix(1))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .uppercased()
+        return first.first?.isLetter == true ? first : "#"
+    }
+
+    private func artistDetail(_ artist: Artist) -> ArtistDetailView {
+        // Works follow the active status filters, like the rest of the library.
+        ArtistDetailView(artist: artist, works: dataProvider.filteredWorks.filter { $0.artist.id == artist.id })
     }
 
     // MARK: Search
 
     private var searchedArtists: [Artist] {
-        let query = searchText.lowercased()
-        return dataProvider
+        dataProvider
             .filteredArtists(from: dataProvider.artists, works: dataProvider.filteredWorks)
-            .filter { $0.name.lowercased().contains(query) }
+            .filter { $0.name.localizedStandardContains(searchText) }
     }
 
     private var searchedWorks: [Work] {
-        let query = searchText.lowercased()
-        return dataProvider.filteredWorks.filter {
-            $0.title.lowercased().contains(query) ||
-            $0.artist.name.lowercased().contains(query) ||
-            $0.genre.displayName.lowercased().contains(query)
+        dataProvider.filteredWorks.filter {
+            $0.title.localizedStandardContains(searchText) ||
+            $0.artist.name.localizedStandardContains(searchText) ||
+            $0.genre.displayName.localizedStandardContains(searchText) ||
+            ($0.opus?.localizedStandardContains(searchText) ?? false) ||
+            ($0.catalogueNumber?.localizedStandardContains(searchText) ?? false)
         }
     }
 
     private var searchedPieces: [(piece: Piece, work: Work)] {
-        let query = searchText.lowercased()
-        return dataProvider.filteredWorks.flatMap { work in
+        dataProvider.filteredWorks.flatMap { work in
             work.pieces
-                .filter { $0.title.lowercased().contains(query) }
+                .filter {
+                    $0.title.localizedStandardContains(searchText) ||
+                    ($0.composer?.localizedStandardContains(searchText) ?? false)
+                }
                 .map { (piece: $0, work: work) }
         }
     }
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     header
@@ -81,6 +136,12 @@ struct LibraryView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
+            }
+            .onChange(of: jumpTarget) { _, target in
+                guard let target else { return }
+                withAnimation { proxy.scrollTo(target, anchor: .top) }
+                jumpTarget = nil
+            }
             }
             .background(Theme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
@@ -121,17 +182,22 @@ struct LibraryView: View {
                     } label: {
                         Label("Import Files", systemImage: "square.and.arrow.down")
                     }
-                    Button {
-                        withAnimation { showingFilters.toggle() }
-                    } label: {
-                        Label(showingFilters ? "Hide Filters" : "Show Filters",
-                              systemImage: dataProvider.isFiltering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(Theme.secondaryText)
+                }
+
+                Button {
+                    withAnimation { showingFilters.toggle() }
+                } label: {
+                    Image(systemName: dataProvider.isFiltering
+                          ? "line.3.horizontal.decrease.circle.fill"
+                          : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(dataProvider.isFiltering ? Theme.accent : Theme.secondaryText)
                 }
+                .accessibilityLabel(showingFilters ? "Hide filters" : "Show filters")
 
                 Button {
                     showingSettings = true
@@ -148,8 +214,8 @@ struct LibraryView: View {
 
     private var homeContent: some View {
         VStack(alignment: .leading, spacing: 24) {
-            if !dataProvider.filteredWorks.isEmpty {
-                WorkCarousel(title: "Recently Listened", works: dataProvider.filteredWorks)
+            if !dataProvider.recentlyListenedWorks.isEmpty {
+                WorkCarousel(title: "Recently Listened", works: dataProvider.recentlyListenedWorks)
                     .padding(.horizontal, -20)   // bleed to screen edges
             }
             genreList
@@ -159,33 +225,88 @@ struct LibraryView: View {
     // MARK: Genre list
 
     private var genreList: some View {
-        VStack(spacing: 10) {
-            ForEach(genresWithArtists, id: \.self) { genre in
-                GenreDisclosureRow(
-                    genre: genre,
-                    artistCount: artists(in: genre).count,
-                    isExpanded: expandedGenre == genre
-                ) {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        expandedGenre = (expandedGenre == genre) ? nil : genre
+        let groups = genreGroups()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Browse")
+                    .font(.serif(16, .bold))
+                    .foregroundStyle(Theme.primaryText)
+                Spacer()
+                Menu {
+                    Picker("Sort artists", selection: $artistSort) {
+                        ForEach(ArtistSort.allCases) { Text($0.rawValue).tag($0) }
                     }
+                } label: {
+                    Label(artistSort.rawValue, systemImage: "arrow.up.arrow.down")
+                        .font(.sans(12))
+                        .foregroundStyle(Theme.secondaryText)
                 }
+            }
 
-                if expandedGenre == genre {
-                    ForEach(artists(in: genre)) { artist in
-                        NavigationLink {
-                            ArtistDetailView(
-                                artist: artist,
-                                works: dataProvider.works.filter { $0.artist.id == artist.id }
-                            )
-                        } label: {
-                            ArtistSubRow(artist: artist)
+            LazyVStack(spacing: 10) {
+                ForEach(groups, id: \.genre) { group in
+                    GenreDisclosureRow(
+                        genre: group.genre,
+                        artistCount: group.artists.count,
+                        isExpanded: expandedGenre == group.genre
+                    ) {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            expandedGenre = (expandedGenre == group.genre) ? nil : group.genre
                         }
-                        .buttonStyle(.plain)
+                    }
+
+                    if expandedGenre == group.genre {
+                        artistRows(for: group)
                     }
                 }
             }
         }
+    }
+
+    /// Artist rows of an expanded genre. Sorted by name, long lists get letter headers
+    /// and a letter strip to jump between them.
+    @ViewBuilder
+    private func artistRows(for group: GenreGroup) -> some View {
+        let useLetters = artistSort == .name && group.artists.count > 8
+        let letters = Dictionary(grouping: group.artists, by: { indexLetter(for: $0.name) })
+        let orderedLetters = letters.keys.sorted { a, b in
+            a == "#" ? false : b == "#" ? true : a < b
+        }
+
+        if useLetters {
+            if group.artists.count > 20 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(orderedLetters, id: \.self) { letter in
+                            Button(letter) { jumpTarget = "\(group.genre.rawValue)-\(letter)" }
+                                .font(.mono(12, .medium))
+                                .foregroundStyle(Theme.accent)
+                        }
+                    }
+                    .padding(.leading, 26)
+                }
+            }
+            ForEach(orderedLetters, id: \.self) { letter in
+                Text(letter)
+                    .font(.mono(11, .medium))
+                    .foregroundStyle(Theme.tertiaryText)
+                    .padding(.leading, 26)
+                    .padding(.top, 6)
+                    .id("\(group.genre.rawValue)-\(letter)")
+                ForEach(letters[letter] ?? []) { artistLink($0) }
+            }
+        } else {
+            ForEach(group.artists) { artistLink($0) }
+        }
+    }
+
+    private func artistLink(_ artist: Artist) -> some View {
+        NavigationLink {
+            artistDetail(artist)
+        } label: {
+            ArtistSubRow(artist: artist)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: Search results
@@ -200,13 +321,7 @@ struct LibraryView: View {
                 if !searchedArtists.isEmpty {
                     searchSection("Artists") {
                         ForEach(searchedArtists) { artist in
-                            NavigationLink {
-                                ArtistDetailView(
-                                    artist: artist,
-                                    works: dataProvider.works.filter { $0.artist.id == artist.id }
-                                )
-                            } label: { ArtistSubRow(artist: artist) }
-                            .buttonStyle(.plain)
+                            artistLink(artist)
                         }
                     }
                 }
@@ -372,7 +487,7 @@ struct LibrarySearchField: View {
                 .font(.system(size: 15))
                 .foregroundStyle(Theme.secondaryText)
 
-            TextField("Works, artists, genres…", text: $text)
+            TextField("Works, artists, pieces, genres…", text: $text)
                 .font(.sans(16))
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
@@ -462,72 +577,6 @@ struct NewArtistView: View {
             }
             isSaving = false
         }
-    }
-}
-
-// MARK: - Artist List Row (used elsewhere)
-
-struct ArtistListRow: View {
-    let artist: Artist
-
-    var body: some View {
-        HStack(spacing: 14) {
-            ArtistAvatarPlaceholder(artist: artist, size: 48)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(artist.name)
-                    .font(.body.weight(.medium))
-                Text(artist.type.rawValue.capitalized)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-}
-
-// MARK: - Work List Row (used elsewhere)
-
-struct WorkListRow: View {
-    let work: Work
-
-    var body: some View {
-        HStack(spacing: 14) {
-            WorkArtworkPlaceholder(work: work, height: 56)
-                .frame(width: 56)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(work.title)
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
-                Text(work.artist.name)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 6) {
-                    Text(work.workType.rawValue.capitalized)
-                    Text("·")
-                    Text(work.genre.displayName)
-                }
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-}
-
-// MARK: - Artist Avatar
-
-struct ArtistAvatarPlaceholder: View {
-    let artist: Artist
-    let size: CGFloat
-
-    var body: some View {
-        HueAvatar(
-            hue: Theme.stableHue(for: artist.name),
-            initials: String(artist.name.prefix(1)).uppercased(),
-            size: size
-        )
     }
 }
 

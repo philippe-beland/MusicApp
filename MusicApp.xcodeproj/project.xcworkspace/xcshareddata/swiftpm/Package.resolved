@@ -1,5 +1,5 @@
 {
-  "originHash" : "ccc727310637079b7355ccf59e7d153c26677020c1a43e177b78cc9df7963c0f",
+  "originHash" : "9c8d4e7aa1c345d7e976437c8047cb5f620aa896c082bb72db51687f0164ed13",
   "pins" : [
     {
       "identity" : "supabase-swift",
@@ -53,6 +53,51 @@
       "state" : {
         "revision" : "45eb0224913ea070ec4fba17291b9e7ecf4749ca",
         "version" : "1.5.1"
+      }
+    },
+    {
+      "identity" : "swift-java-jni-core",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-java-jni-core.git",
+      "state" : {
+        "revision" : "b440a0be98381550cf189c903782e817619ffa05",
+        "version" : "0.5.1"
+      }
+    },
+    {
+      "identity" : "swift-sheet-music",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jiyimeta/swift-sheet-music.git",
+      "state" : {
+        "revision" : "3822117b301d78f06a60553b5c1a13f10d48687e",
+        "version" : "4.49.0"
+      }
+    },
+    {
+      "identity" : "swift-syntax",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/swiftlang/swift-syntax.git",
+      "state" : {
+        "revision" : "79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1",
+        "version" : "603.0.2"
+      }
+    },
+    {
+      "identity" : "swift-wirelet",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jiyimeta/swift-wirelet.git",
+      "state" : {
+        "revision" : "fae71081a36122f170f3dc9b870f4e27ebf34c65",
+        "version" : "0.5.0"
+      }
+    },
+    {
+      "identity" : "swiftysynth",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jiyimeta/swiftysynth.git",
+      "state" : {
+        "revision" : "9886e8e4f70b186dd3ced46ae30e7afde3f160f4",
+        "version" : "0.4.2"
       }
     },
     {

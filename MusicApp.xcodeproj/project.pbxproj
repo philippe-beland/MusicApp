@@ -11,6 +11,11 @@
 		4C4BB5FB2F81735200722184 /* Functions in Frameworks */ = {isa = PBXBuildFile; productRef = 4C4BB5FA2F81735200722184 /* Functions */; };
 		4C4BB5FD2F81735200722184 /* Storage in Frameworks */ = {isa = PBXBuildFile; productRef = 4C4BB5FC2F81735200722184 /* Storage */; };
 		4C4BB5FF2F81735200722184 /* Supabase in Frameworks */ = {isa = PBXBuildFile; productRef = 4C4BB5FE2F81735200722184 /* Supabase */; };
+		4C6BC96030C4A1DC0051A7C8 /* SheetMusic in Frameworks */ = {isa = PBXBuildFile; productRef = 4C6BC95F30C4A1DC0051A7C8 /* SheetMusic */; };
+		4C6BC96230C4A1DC0051A7C8 /* SheetMusicCore in Frameworks */ = {isa = PBXBuildFile; productRef = 4C6BC96130C4A1DC0051A7C8 /* SheetMusicCore */; };
+		4C6BC96430C4A1DC0051A7C8 /* SheetMusicLayout in Frameworks */ = {isa = PBXBuildFile; productRef = 4C6BC96330C4A1DC0051A7C8 /* SheetMusicLayout */; };
+		4C6BC96630C4A1DC0051A7C8 /* SheetMusicLoader in Frameworks */ = {isa = PBXBuildFile; productRef = 4C6BC96530C4A1DC0051A7C8 /* SheetMusicLoader */; };
+		4C6BC96830C4A1DC0051A7C8 /* SheetMusicUI in Frameworks */ = {isa = PBXBuildFile; productRef = 4C6BC96730C4A1DC0051A7C8 /* SheetMusicUI */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -44,9 +49,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				4C4BB5FF2F81735200722184 /* Supabase in Frameworks */,
+				4C6BC96830C4A1DC0051A7C8 /* SheetMusicUI in Frameworks */,
+				4C6BC96630C4A1DC0051A7C8 /* SheetMusicLoader in Frameworks */,
+				4C6BC96230C4A1DC0051A7C8 /* SheetMusicCore in Frameworks */,
+				4C6BC96430C4A1DC0051A7C8 /* SheetMusicLayout in Frameworks */,
 				4C4BB5FD2F81735200722184 /* Storage in Frameworks */,
 				4C4BB5FB2F81735200722184 /* Functions in Frameworks */,
 				4C4BB5F92F81735200722184 /* Auth in Frameworks */,
+				4C6BC96030C4A1DC0051A7C8 /* SheetMusic in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -57,6 +67,7 @@
 			isa = PBXGroup;
 			children = (
 				4C4877102E1D64A6000F0724 /* MusicApp */,
+				4C6BC95E30C4A1DC0051A7C8 /* Frameworks */,
 				4C48770F2E1D64A6000F0724 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -67,6 +78,13 @@
 				4C48770E2E1D64A6000F0724 /* MusicApp.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		4C6BC95E30C4A1DC0051A7C8 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			name = Frameworks;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -93,6 +111,11 @@
 				4C4BB5FA2F81735200722184 /* Functions */,
 				4C4BB5FC2F81735200722184 /* Storage */,
 				4C4BB5FE2F81735200722184 /* Supabase */,
+				4C6BC95F30C4A1DC0051A7C8 /* SheetMusic */,
+				4C6BC96130C4A1DC0051A7C8 /* SheetMusicCore */,
+				4C6BC96330C4A1DC0051A7C8 /* SheetMusicLayout */,
+				4C6BC96530C4A1DC0051A7C8 /* SheetMusicLoader */,
+				4C6BC96730C4A1DC0051A7C8 /* SheetMusicUI */,
 			);
 			productName = MusicApp;
 			productReference = 4C48770E2E1D64A6000F0724 /* MusicApp.app */;
@@ -124,6 +147,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				4C4BB5F72F81735200722184 /* XCRemoteSwiftPackageReference "supabase-swift" */,
+				4C6BC95D30C4A1550051A7C8 /* XCRemoteSwiftPackageReference "swift-sheet-music" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 4C48770F2E1D64A6000F0724 /* Products */;
@@ -379,6 +403,14 @@
 				minimumVersion = 2.5.1;
 			};
 		};
+		4C6BC95D30C4A1550051A7C8 /* XCRemoteSwiftPackageReference "swift-sheet-music" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/jiyimeta/swift-sheet-music.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 4.49.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -401,6 +433,31 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 4C4BB5F72F81735200722184 /* XCRemoteSwiftPackageReference "supabase-swift" */;
 			productName = Supabase;
+		};
+		4C6BC95F30C4A1DC0051A7C8 /* SheetMusic */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4C6BC95D30C4A1550051A7C8 /* XCRemoteSwiftPackageReference "swift-sheet-music" */;
+			productName = SheetMusic;
+		};
+		4C6BC96130C4A1DC0051A7C8 /* SheetMusicCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4C6BC95D30C4A1550051A7C8 /* XCRemoteSwiftPackageReference "swift-sheet-music" */;
+			productName = SheetMusicCore;
+		};
+		4C6BC96330C4A1DC0051A7C8 /* SheetMusicLayout */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4C6BC95D30C4A1550051A7C8 /* XCRemoteSwiftPackageReference "swift-sheet-music" */;
+			productName = SheetMusicLayout;
+		};
+		4C6BC96530C4A1DC0051A7C8 /* SheetMusicLoader */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4C6BC95D30C4A1550051A7C8 /* XCRemoteSwiftPackageReference "swift-sheet-music" */;
+			productName = SheetMusicLoader;
+		};
+		4C6BC96730C4A1DC0051A7C8 /* SheetMusicUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4C6BC95D30C4A1550051A7C8 /* XCRemoteSwiftPackageReference "swift-sheet-music" */;
+			productName = SheetMusicUI;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

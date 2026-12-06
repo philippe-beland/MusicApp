@@ -9,7 +9,7 @@ enum AudioMetadataReader {
         let asset = AVURLAsset(url: url)
         let (items, duration) = try await asset.load(.metadata, .duration)
 
-        var title, artist, composer, copyright, isrc: String?
+        var title, artist, composer, copyright, isrc, genre: String?
         var artworkData: Data?
 
         for item in items {
@@ -25,6 +25,8 @@ enum AudioMetadataReader {
                 if copyright == nil { copyright = await text(item) }
             case .id3MetadataInternationalStandardRecordingCode:
                 if isrc == nil { isrc = await text(item) }
+            case .id3MetadataContentType, .iTunesMetadataUserGenre:
+                if genre == nil { genre = await text(item) }
             case .commonIdentifierArtwork, .id3MetadataAttachedPicture, .iTunesMetadataCoverArt:
                 if artworkData == nil { artworkData = try? await item.load(.dataValue) }
             default:
@@ -39,6 +41,7 @@ enum AudioMetadataReader {
             composer: composer ?? artist,
             copyright: copyright,
             isrc: isrc,
+            genre: genre,
             durationMS: seconds.isFinite && seconds > 0 ? Int(seconds * 1000) : nil,
             artwork: artworkData.map { ArtworkData(data: $0, fileExtension: imageExtension(for: $0)) }
         )

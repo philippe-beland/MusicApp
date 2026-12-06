@@ -23,6 +23,8 @@ struct Work: Identifiable, Hashable, Codable {
     // Metadata
     var title: String
     var workType: WorkType
+    /// The raw `work_type` column. `workType` collapses NULL and codes unknown to the app to `.other`.
+    var storedWorkType: String?
     var country: String?
     var releaseDate: Date?
     var artworkURL: URL?
@@ -61,6 +63,14 @@ struct Work: Identifiable, Hashable, Codable {
         pieces.compactMap(\.genre).first ?? .other
     }
 
+    /// `work_type` to send on update: nil (leave the column alone) unless `workType` was changed
+    /// from what the stored value decodes to, so saving other fields never overwrites a NULL or
+    /// not-yet-known type with `other`.
+    var workTypeUpdate: String? {
+        let decoded = storedWorkType.flatMap(WorkType.init(rawValue:)) ?? .other
+        return workType == decoded ? nil : workType.rawValue
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, mbid
         case spotifyId = "spotify_id"
@@ -93,6 +103,7 @@ extension Work {
             title: try c.decode(String.self, forKey: .title),
             workType: try c.decodeIfPresent(String.self, forKey: .workType)
                 .flatMap(WorkType.init(rawValue:)) ?? .other,
+            storedWorkType: try c.decodeIfPresent(String.self, forKey: .workType),
             country: try c.decodeIfPresent(String.self, forKey: .country),
             releaseDate: DBDate.parse(try c.decodeIfPresent(String.self, forKey: .releaseDate)),
             artworkURL: try c.decodeIfPresent(String.self, forKey: .artworkURL).flatMap { URL(string: $0) },

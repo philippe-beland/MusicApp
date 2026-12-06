@@ -61,6 +61,8 @@ struct FileContentMetadata {
     var librettist: String?
     var copyright: String?
     var isrc: String?
+    /// Free-text genre tag (audio); matched against the `genre` table at import.
+    var genre: String?
     var keySignature: String?
     var timeSignature: String?
     var tempoBPM: Double?

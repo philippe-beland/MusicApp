@@ -124,19 +124,27 @@ extension Font {
     /// Bump this single value to enlarge (or shrink) all themed text at once.
     static let themeScale: CGFloat = 1.15
 
+    /// Scales a point size with the user's Dynamic Type setting, capped so fixed-width rows stay usable.
+    /// The theme fonts are fixed-size system fonts, so they are scaled here instead of via text styles;
+    /// ContentView re-creates its content when the setting changes so existing screens pick it up.
+    private static func scaled(_ size: CGFloat) -> CGFloat {
+        let base = size * themeScale
+        return min(UIFontMetrics(forTextStyle: .body).scaledValue(for: base), base * 1.9)
+    }
+
     /// Serif face for headings, titles, and entity names (handoff: Source Serif 4).
     static func serif(_ size: CGFloat, _ weight: Font.Weight = .bold) -> Font {
-        .system(size: size * themeScale, weight: weight, design: .serif)
+        .system(size: scaled(size), weight: weight, design: .serif)
     }
 
     /// Sans face for body copy and UI labels (handoff: Work Sans).
     static func sans(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size * themeScale, weight: weight, design: .default)
+        .system(size: scaled(size), weight: weight, design: .default)
     }
 
     /// Mono face for counts, durations, and timestamps (handoff: IBM Plex Mono).
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: size * themeScale, weight: weight, design: .monospaced)
+        .system(size: scaled(size), weight: weight, design: .monospaced)
     }
 }
 
