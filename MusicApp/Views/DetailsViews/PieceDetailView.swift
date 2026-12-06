@@ -1,36 +1,16 @@
 import SwiftUI
 
+/// The study screen for one piece: play it with its sections on a timeline, track progress
+/// through the five study steps, then read down the page: info, score, sections, analysis.
 struct PieceDetailView: View {
     let piece: Piece
     let work: Work
     @Environment(DataProvider.self) private var dataProvider
     @Environment(AudioPlayerManager.self) private var audioManager
-    @State private var activeTab: PieceTab = .details
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showingSectionPicker = false
+    @State private var showingEdit = false
     @State private var capturedTimeMs = 0
-
-    // Inline edit mode: drafts are populated from the live piece on Edit and
-    // written back on Save; Cancel just leaves edit mode.
-    @State private var isEditing = false
-    @State private var isSaving = false
-    @State private var editError: String?
-    @State private var dTitle = ""
-    @State private var dPieceNumber = ""
-    @State private var dLanguage = ""
-    @State private var dComposer = ""
-    @State private var dLibrettist = ""
-    @State private var dCopyright = ""
-    @State private var dModalFlavor = ""
-    @State private var dDifficulty: String?
-    @State private var dScene = ""
-    @State private var dTimecode = ""
-    @State private var dKey = ""
-    @State private var dTime = ""
-    @State private var dTempo = ""
-    @State private var dDurMin = ""
-    @State private var dDurSec = ""
-    @State private var dForm = ""
-    @State private var dFeel = ""
 
     /// Live piece from the data provider (reflects DB changes), falling back to the snapshot.
     private var livePiece: Piece {
@@ -39,324 +19,166 @@ struct PieceDetailView: View {
             .first(where: { $0.id == piece.id }) ?? piece
     }
 
+    private var hasAudio: Bool {
+        livePiece.files?.contains(where: { $0.sourceType == .audio }) ?? false
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                // Header
-                VStack(spacing: 8) {
-                    HueArtwork(
-                        hue: Theme.stableHue(for: work.title),
-                        size: 72,
-                        cornerRadius: 10,
-                        imageURL: work.artworkURL
-                    )
-
-                    if isEditing {
-                        TextField("Title", text: $dTitle)
-                            .font(.serif(17, .bold))
-                            .foregroundStyle(Theme.primaryText)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .editSurface()
-                    } else {
-                        Text(livePiece.title)
-                            .font(.serif(17, .bold))
-                            .foregroundStyle(Theme.primaryText)
-                            .multilineTextAlignment(.center)
-                    }
-                    Text("\(work.artist.name) · \(work.title)")
-                        .font(.sans(11))
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 8)
-
-                if isEditing {
-                    editContent
-                } else {
-                    // Status tracker
-                    PieceStatusRow(piece: livePiece)
-
-                    // Tab bar
-                    PieceTabBar(activeTab: $activeTab)
-
-                    // Tab content
-                    Group {
-                        switch activeTab {
-                        case .details: detailsTab
-                        case .sections: sectionsTab
-                        case .analysis: analysisTab
-                        case .files: filesTab
+            Group {
+                if sizeClass == .regular {
+                    // Wide windows: player and progress stay on the left while the tabs fill the right.
+                    HStack(alignment: .top, spacing: 32) {
+                        VStack(alignment: .leading, spacing: 20) {
+                            header
+                            if hasAudio { PiecePlayer(piece: livePiece, work: work) }
+                            PieceProgressStepper(piece: livePiece)
+                            leftDetails
                         }
+                        .frame(width: 340)
+
+                        stackedContent(wide: true)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 20) {
+                        header
+                        if hasAudio { PiecePlayer(piece: livePiece, work: work) }
+                        PieceProgressStepper(piece: livePiece)
+                        stackedContent(wide: false)
                     }
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
         }
-        .background(Theme.background.ignoresSafeArea())
+        .artworkWash(url: work.artworkURL, key: work.title)
         .navigationTitle(work.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                if isEditing {
-                    Button("Cancel") { isEditing = false }
-                        .disabled(isSaving)
-                    if isSaving {
-                        ProgressView()
-                    } else {
-                        Button("Save") { save() }
-                            .fontWeight(.semibold)
-                            .disabled(dTitle.trimmed.isEmpty)
-                    }
-                } else {
-                    Button("Edit") { beginEdit() }
-                        .tint(Theme.accent)
-                }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Edit") { showingEdit = true }
             }
+        }
+        .sheet(isPresented: $showingEdit) {
+            PieceEditSheet(piece: livePiece, work: work)
         }
     }
 
-    // MARK: - Inline editing
+    // MARK: Header
 
-    /// "120" for whole tempos, "120.5" otherwise — never truncates the stored value.
-    private static func formatTempo(_ bpm: Double) -> String {
-        bpm.formatted(.number.precision(.fractionLength(0...2)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
+    private var header: some View {
+        HStack(spacing: 14) {
+            HueArtwork(
+                hue: Theme.stableHue(for: work.title),
+                size: 72,
+                cornerRadius: 10,
+                imageURL: work.artworkURL
+            )
+            VStack(alignment: .leading, spacing: 4) {
+                Text(livePiece.title)
+                    .font(.serif(22, .bold))
+                    .foregroundStyle(Theme.primaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("\(work.artist.name) · \(work.title)")
+                    .font(.sans(13))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
     }
 
-    /// Codes of the `difficulty_level` catalog (the column is a foreign key to it); nil clears the value.
-    private static let difficultyOptions: [String?] = [nil, "beginner", "intermediate", "advanced", "expert"]
+    // MARK: Stacked sections
 
-    /// Edit-mode counterpart of the details tab: same 2-column card layout,
-    /// but every value is a bordered field.
-    private var editContent: some View {
+    /// `wide` windows show the key facts, credits and genre in the left column (`leftDetails`),
+    /// so the Info section here only carries what is left over.
+    private func stackedContent(wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 28) {
+            if !wide || showsRightInfo {
+                stacked("Info") { infoContent(wide: wide) }
+            }
+            stacked("Score") { scoreContent }
+            stacked("Sections", trailing: { addSectionButton }) { sectionsContent }
+            stacked("Analysis") { analysisContent }
+        }
+    }
+
+    private func stacked<Content: View, Trailing: View>(
+        _ title: String,
+        @ViewBuilder trailing: () -> Trailing = { EmptyView() },
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                EditField(label: "Key", text: $dKey, placeholder: "e.g. E minor")
-                EditField(label: "Mode", text: $dModalFlavor, placeholder: "e.g. dorian")
-                EditField(label: "Tempo (BPM)", text: $dTempo, keyboard: .decimalPad)
-                EditField(label: "Time", text: $dTime, placeholder: "e.g. 4/4")
-                EditField(label: "Form", text: $dForm, placeholder: "e.g. AABA")
-                EditPickerField(label: "Difficulty", options: Self.difficultyOptions, selection: $dDifficulty) {
-                    $0?.capitalized ?? "—"
-                }
-                EditField(label: "Track №", text: $dPieceNumber, keyboard: .numberPad)
-                durationField
-            }
-
-            EditField(label: "Composer", text: $dComposer)
-            EditField(label: "Librettist", text: $dLibrettist)
-            EditField(label: "Copyright", text: $dCopyright)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                EditField(label: "Language", text: $dLanguage)
-                EditField(label: "Feel", text: $dFeel)
-            }
-
-            // Screen-music fields (soundtrack works)
-            if work.workType.showsFilmFields {
-                EditField(label: "Scene", text: $dScene, multiline: true)
-                EditField(label: "Time Code", text: $dTimecode, placeholder: "e.g. 01:23:45")
-            }
-
-            if let editError {
-                Text(editError)
-                    .font(.sans(12))
-                    .foregroundStyle(.red)
-            }
-        }
-    }
-
-    private var durationField: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("DURATION")
-                .font(.mono(10, .medium))
-                .foregroundStyle(Theme.secondaryText)
-            HStack(spacing: 4) {
-                TextField("min", text: $dDurMin)
-                    .keyboardType(.numberPad)
-                Text(":")
-                    .foregroundStyle(Theme.tertiaryText)
-                TextField("sec", text: $dDurSec)
-                    .keyboardType(.numberPad)
-            }
-            .font(.sans(14))
-            .foregroundStyle(Theme.primaryText)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .editSurface()
-    }
-
-    private func beginEdit() {
-        let p = livePiece
-        dTitle = p.title
-        dPieceNumber = p.pieceNumber.map(String.init) ?? ""
-        dLanguage = p.language ?? ""
-        dComposer = p.composer ?? ""
-        dLibrettist = p.librettist ?? ""
-        dCopyright = p.copyright ?? ""
-        dModalFlavor = p.modalFlavor ?? ""
-        dDifficulty = p.difficultyLevel
-        dScene = p.sceneDescription ?? ""
-        dTimecode = p.timecode ?? ""
-        dKey = p.keySignature ?? ""
-        dTime = p.timeSignature ?? ""
-        dTempo = p.tempoBPM.map(Self.formatTempo) ?? ""
-        let totalSeconds = (p.durationMS ?? 0) / 1000
-        dDurMin = p.durationMS == nil ? "" : String(totalSeconds / 60)
-        dDurSec = p.durationMS == nil ? "" : String(totalSeconds % 60)
-        dForm = p.form ?? ""
-        dFeel = p.feel ?? ""
-        editError = nil
-        isEditing = true
-    }
-
-    /// Combined duration in milliseconds, or nil when both fields are blank.
-    private var draftDurationMS: Int? {
-        let total = (Int(dDurMin.trimmed) ?? 0) * 60 + (Int(dDurSec.trimmed) ?? 0)
-        return total > 0 ? total * 1000 : nil
-    }
-
-    private func save() {
-        isSaving = true
-        editError = nil
-        Task {
-            do {
-                let update = PieceUpdate(
-                    title: dTitle.trimmed,
-                    piece_number: Int(dPieceNumber.trimmed),
-                    language: dLanguage.trimmedOrNil,
-                    composer: dComposer.trimmedOrNil,
-                    librettist: dLibrettist.trimmedOrNil,
-                    copyright: dCopyright.trimmedOrNil,
-                    key_signature: dKey.trimmedOrNil,
-                    modal_flavor: dModalFlavor.trimmedOrNil,
-                    time_signature: dTime.trimmedOrNil,
-                    tempo_bpm: Double(dTempo.trimmed.replacingOccurrences(of: ",", with: ".")),
-                    duration_ms: draftDurationMS,
-                    difficulty_level: dDifficulty,
-                    feel: dFeel.trimmedOrNil,
-                    form: dForm.trimmedOrNil,
-                    scene_description: dScene.trimmedOrNil,
-                    time_code: dTimecode.trimmedOrNil
-                )
-                try await dataProvider.updatePieceFields(id: livePiece.id, update: update)
-                isEditing = false
-            } catch {
-                editError = error.localizedDescription
-            }
-            isSaving = false
-        }
-    }
-
-    // MARK: - Details tab
-
-    /// The specific genre with its root category, e.g. "Thrash Metal · Rock".
-    private var genreText: String? {
-        guard let name = livePiece.genreName else { return livePiece.genre?.displayName }
-        if let root = livePiece.genre, root.displayName.caseInsensitiveCompare(name) != .orderedSame {
-            return "\(name) · \(root.displayName)"
-        }
-        return name
-    }
-
-    private var detailsTab: some View {
-        // Every editable field is shown, nil values as "—", so gaps are visible.
-        VStack(alignment: .leading, spacing: 16) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                DetailCard(label: "Key", value: livePiece.keySignature)
-                DetailCard(label: "Mode", value: livePiece.modalFlavor)
-                DetailCard(label: "Tempo", value: livePiece.tempoBPM.map { "\(Self.formatTempo($0)) BPM" })
-                DetailCard(label: "Time", value: livePiece.timeSignature)
-                DetailCard(label: "Form", value: livePiece.form)
-                DetailCard(label: "Difficulty", value: livePiece.difficultyLevel)
-                DetailCard(label: "Track №", value: livePiece.pieceNumber.map(String.init))
-                DetailCard(label: "Duration", value: livePiece.durationMS.map {
-                    String(format: "%d:%02d", $0 / 1000 / 60, $0 / 1000 % 60)
-                })
-            }
-
-            // Credits (composer / librettist / copyright)
-            VStack(alignment: .leading, spacing: 10) {
-                SectionHeaderLabel(title: "Credits")
-                MetadataRow(label: "Composer", value: livePiece.composer)
-                MetadataRow(label: "Librettist", value: livePiece.librettist)
-                MetadataRow(label: "Copyright", value: livePiece.copyright)
-                ForEach(livePiece.credits ?? []) { credit in
-                    MetadataRow(
-                        label: [credit.role.capitalized, credit.instrument?.name].compactMap { $0 }.joined(separator: " · "),
-                        value: credit.displayName
-                    )
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                SectionHeaderLabel(title: "Details")
-                MetadataRow(label: "Genre", value: genreText)
-                MetadataRow(label: "Language", value: livePiece.language)
-                MetadataRow(label: "Feel", value: livePiece.feel)
-            }
-
-            // Screen-music fields (soundtrack works, or whenever data exists)
-            if work.workType.showsFilmFields || livePiece.sceneDescription != nil || livePiece.timecode != nil {
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHeaderLabel(title: "Film")
-                    MetadataRow(label: "Scene", value: livePiece.sceneDescription)
-                    MetadataRow(label: "Time Code", value: livePiece.timecode)
-                }
-            }
-        }
-    }
-
-    // MARK: - Sections tab
-
-    private var sectionsTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Add-section button — captures the current playback position when
-            // this piece is the one playing, otherwise starts at 0:00.
             HStack {
+                Text(title)
+                    .font(.serif(20, .bold))
+                    .foregroundStyle(Theme.primaryText)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button {
-                    capturedTimeMs = (audioManager.nowPlayingPiece?.id == livePiece.id)
-                        ? Int(audioManager.currentTime * 1000)
-                        : 0
-                    showingSectionPicker = true
-                } label: {
-                    Label("Add Section", systemImage: "plus")
-                        .font(.sans(12, .medium))
-                        .foregroundStyle(Theme.accent)
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $showingSectionPicker) {
-                    SectionTypePicker(genre: work.genre) { type in
-                        showingSectionPicker = false
-                        addSection(type: type, timeMs: capturedTimeMs)
-                    }
-                }
+                trailing()
             }
+            content()
+        }
+    }
 
-            if let sections = livePiece.sections, !sections.isEmpty {
-                VStack(spacing: 6) {
-                    ForEach(sections) { section in
-                        SectionRowView(section: section, depth: 0, onDelete: { sectionId in
-                            Task {
-                                do {
-                                    try await deleteSection(id: sectionId)
-                                } catch {
-                                    dataProvider.report(error, while: "delete the section")
-                                }
-                                await dataProvider.loadAll()
-                            }
-                        }, onSeek: { ms in
-                            seekToMs(ms)
-                        })
-                    }
-                }
-            } else {
-                PieceEmptyState(text: "No sections yet.")
+    // MARK: Score
+
+    @ViewBuilder
+    private var scoreContent: some View {
+        let files = livePiece.files ?? []
+        if files.contains(where: { $0.sourceType != .audio }) {
+            FileListSection(files: files, piece: livePiece, work: work)
+        } else {
+            PieceEmptyState(text: "No score files yet. Import one from the Library.")
+        }
+    }
+
+    // MARK: Sections
+
+    /// Captures the current playback position when this piece is the one playing, else 0:00.
+    private var addSectionButton: some View {
+        Button {
+            capturedTimeMs = (audioManager.nowPlayingPiece?.id == livePiece.id)
+                ? Int(audioManager.currentTime * 1000)
+                : 0
+            showingSectionPicker = true
+        } label: {
+            Label("Add", systemImage: "plus")
+                .font(.sans(14, .medium))
+                .foregroundStyle(Theme.accent)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingSectionPicker) {
+            SectionTypePicker(genre: work.genre) { type in
+                showingSectionPicker = false
+                addSection(type: type, timeMs: capturedTimeMs)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var sectionsContent: some View {
+        if let sections = livePiece.sections, !sections.isEmpty {
+            VStack(spacing: 6) {
+                ForEach(sections) { section in
+                    SectionRowView(section: section, depth: 0, onDelete: { sectionId in
+                        Task {
+                            do {
+                                try await deleteSection(id: sectionId)
+                            } catch {
+                                dataProvider.report(error, while: "delete the section")
+                            }
+                            await dataProvider.loadAll()
+                        }
+                    }, onSeek: { ms in
+                        seekToMs(ms)
+                    })
+                }
+            }
+        } else {
+            PieceEmptyState(text: "No sections yet. Play the piece and tap Add where one starts.")
         }
     }
 
@@ -375,96 +197,615 @@ struct PieceDetailView: View {
         }
     }
 
-    // MARK: - Analysis tab
+    /// Jumps to a time in this piece, loading it first when it isn't the one playing.
+    private func seekToMs(_ ms: Double) {
+        if audioManager.nowPlayingPiece?.id != livePiece.id {
+            audioManager.play(piece: livePiece, work: work)
+        }
+        Task { @MainActor in
+            // A freshly loaded file reports no duration for a moment.
+            for _ in 0..<10 where audioManager.duration <= 0 {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard audioManager.duration > 0 else { return }
+            audioManager.seek(to: min(max((ms / 1000.0) / audioManager.duration, 0), 1))
+        }
+    }
 
-    private var analysisTab: some View {
+    // MARK: Analysis
+
+    private var analysisContent: some View {
         NavigationLink {
             AnalysisMatrixView(piece: livePiece)
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "square.grid.3x3.topleft.filled")
-                    .font(.system(size: 20))
+                    .font(.title2)
                     .foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Analysis Matrix")
-                        .font(.serif(15, .semibold))
+                        .font(.serif(16, .semibold))
                         .foregroundStyle(Theme.primaryText)
                     Text("Sections × instruments, patterns and chords")
-                        .font(.sans(11))
+                        .font(.sans(13))
                         .foregroundStyle(Theme.secondaryText)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.tertiaryText)
             }
             .padding(14)
-            .cardSurface(cornerRadius: 8)
+            .cardSurface(cornerRadius: 14)
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - Files tab
+    // MARK: Info
+
+    private var genreText: String? {
+        guard let name = livePiece.genreName else { return livePiece.genre?.displayName }
+        if let root = livePiece.genre, root.displayName.caseInsensitiveCompare(name) != .orderedSame {
+            return "\(name) · \(root.displayName)"
+        }
+        return name
+    }
+
+    private func tempoText(_ bpm: Double) -> String {
+        bpm.formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) + " BPM"
+    }
+
+    /// Only fields that have a value; gaps are filled from the edit sheet instead of shown as blanks.
+    private var factCards: [(label: String, value: String)] {
+        let p = livePiece
+        let candidates: [(String, String?)] = [
+            ("Key", p.keySignature),
+            ("Mode", p.modalFlavor),
+            ("Tempo", p.tempoBPM.map(tempoText)),
+            ("Time", p.timeSignature),
+            ("Form", p.form),
+            ("Feel", p.feel),
+            ("Difficulty", p.difficultyLevel?.capitalized),
+            ("Duration", p.durationMS.map { String(format: "%d:%02d", $0 / 1000 / 60, $0 / 1000 % 60) }),
+            ("Track №", p.pieceNumber.map(String.init)),
+        ]
+        return candidates.compactMap { label, value in
+            guard let value = value?.trimmedOrNil else { return nil }
+            return (label, value)
+        }
+    }
+
+    private var peopleRows: [(label: String, value: String)] {
+        let p = livePiece
+        var rows: [(String, String?)] = [
+            ("Composer", p.composer),
+            ("Librettist", p.librettist),
+            ("Copyright", p.copyright),
+        ]
+        for credit in p.credits ?? [] {
+            let label = [credit.role.capitalized, credit.instrument?.name].compactMap { $0 }.joined(separator: " · ")
+            rows.append((label, credit.displayName))
+        }
+        return rows.compactMap { label, value in
+            guard let value = value?.trimmedOrNil else { return nil }
+            return (label, value)
+        }
+    }
+
+    private var otherRows: [(label: String, value: String)] {
+        let p = livePiece
+        let candidates: [(String, String?)] = [
+            ("Language", p.language),
+            ("Scene", p.sceneDescription),
+            ("Time code", p.timecode),
+        ]
+        return candidates.compactMap { label, value in
+            guard let value = value?.trimmedOrNil else { return nil }
+            return (label, value)
+        }
+    }
+
+    /// Key, Tempo, Duration and Track № sit with the player in wide layouts.
+    private static let leftFactLabels = ["Key", "Tempo", "Duration", "Track №"]
+
+    private var leftFacts: [(label: String, value: String)] {
+        Self.leftFactLabels.compactMap { label in factCards.first { $0.label == label } }
+    }
+
+    private var rightFacts: [(label: String, value: String)] {
+        factCards.filter { !Self.leftFactLabels.contains($0.label) }
+    }
+
+    private var genreRows: [(label: String, value: String)] {
+        genreText?.trimmedOrNil.map { [("Genre", $0)] } ?? []
+    }
+
+    private var hasAnyInfo: Bool {
+        !factCards.isEmpty || !peopleRows.isEmpty || !genreRows.isEmpty || !otherRows.isEmpty
+    }
+
+    /// In wide layouts the Info section is only shown when something is left for it.
+    private var showsRightInfo: Bool {
+        !hasAnyInfo || !rightFacts.isEmpty || !otherRows.isEmpty
+    }
+
+    /// Wide layouts: key facts, credits and genre under the progress, in the left column.
+    @ViewBuilder
+    private var leftDetails: some View {
+        let facts = leftFacts, people = peopleRows, genre = genreRows
+        if !(facts.isEmpty && people.isEmpty && genre.isEmpty) {
+            infoBody(facts: facts, people: people, details: genre)
+        }
+    }
 
     @ViewBuilder
-    private var filesTab: some View {
-        if let files = livePiece.files, !files.isEmpty {
-            FileListSection(files: files, piece: livePiece, work: work)
+    private func infoContent(wide: Bool) -> some View {
+        if !hasAnyInfo {
+            Button { showingEdit = true } label: {
+                Label("Add details", systemImage: "square.and.pencil")
+                    .font(.sans(14, .medium))
+                    .foregroundStyle(Theme.accent)
+            }
+            .buttonStyle(.plain)
+        } else if wide {
+            infoBody(facts: rightFacts, people: [], details: otherRows)
         } else {
-            PieceEmptyState(text: "No files yet.")
+            infoBody(facts: factCards, people: peopleRows, details: genreRows + otherRows)
         }
     }
 
-    private func seekToMs(_ ms: Double) {
-        // Load piece audio if not already playing this piece
-        if audioManager.nowPlayingPiece?.id != livePiece.id {
-            audioManager.play(piece: livePiece, work: work)
+    private func infoBody(
+        facts: [(label: String, value: String)],
+        people: [(label: String, value: String)],
+        details: [(label: String, value: String)]
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if !facts.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 12)], spacing: 12) {
+                    ForEach(facts, id: \.label) { DetailCard(label: $0.label, value: $0.value) }
+                }
+            }
+            if !people.isEmpty { infoGroup("Credits", rows: people) }
+            if !details.isEmpty { infoGroup("Details", rows: details) }
         }
-        guard audioManager.duration > 0 else { return }
-        let fraction = (ms / 1000.0) / audioManager.duration
-        audioManager.seek(to: min(max(fraction, 0), 1))
+    }
+
+    private func infoGroup(_ title: String, rows: [(label: String, value: String)]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.mono(11, .medium))
+                .foregroundStyle(Theme.tertiaryText)
+            ForEach(rows, id: \.label) { MetadataRow(label: $0.label, value: $0.value) }
+        }
     }
 }
 
-// MARK: - Piece tab bar
+// MARK: - Player
 
-enum PieceTab: String, CaseIterable, Identifiable {
-    case details = "Details"
-    case sections = "Sections"
-    case analysis = "Analysis"
-    case files = "Files"
+/// Inline player: the piece's sections laid out on a timeline, with transport and speed.
+/// Before the piece is loaded it is a single Play button.
+struct PiecePlayer: View {
+    let piece: Piece
+    let work: Work
+    @Environment(AudioPlayerManager.self) private var audioManager
 
-    var id: String { rawValue }
-}
-
-struct PieceTabBar: View {
-    @Binding var activeTab: PieceTab
+    private var isCurrent: Bool { audioManager.nowPlayingPiece?.id == piece.id }
+    private var isPlaying: Bool { isCurrent && audioManager.isPlaying }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(PieceTab.allCases) { tab in
-                let isActive = tab == activeTab
+        VStack(spacing: 14) {
+            if isCurrent {
+                loaded
+            } else {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { activeTab = tab }
+                    audioManager.play(piece: piece, work: work)
                 } label: {
-                    VStack(spacing: 6) {
-                        Text(tab.rawValue)
-                            .font(.sans(13, isActive ? .semibold : .regular))
-                            .foregroundStyle(isActive ? Theme.primaryText : Theme.secondaryText)
-                        Rectangle()
-                            .fill(isActive ? Theme.accent : Color.clear)
-                            .frame(height: 2)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
+                    Label("Play", systemImage: "play.fill")
+                        .font(.sans(16, .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .foregroundStyle(Theme.accentOn)
+                        .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
+
+                if let sections = piece.sections, !sections.isEmpty, let ms = piece.durationMS {
+                    // Preview of the structure before pressing play.
+                    SectionTimeline(sections: sections, totalMs: Double(ms), progress: 0, onSeek: nil)
+                }
             }
         }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Theme.divider)
-                .frame(height: 1)
+        .padding(14)
+        .cardSurface(cornerRadius: 14)
+    }
+
+    @ViewBuilder
+    private var loaded: some View {
+        let sections = piece.sections ?? []
+        let totalMs = audioManager.duration * 1000
+
+        if sections.isEmpty {
+            SeekBar(manager: audioManager)
+        } else {
+            SectionTimeline(
+                sections: sections,
+                totalMs: totalMs,
+                progress: audioManager.duration > 0 ? audioManager.currentTime / audioManager.duration : 0,
+                onSeek: { audioManager.seek(to: $0) }
+            )
+        }
+
+        HStack {
+            Text(formatTime(audioManager.currentTime))
+            Spacer()
+            if let current = currentSection(in: sections, atMs: audioManager.currentTime * 1000) {
+                Text(current.label?.trimmedOrNil ?? current.sectionType.displayName)
+                    .font(.sans(12, .semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .foregroundStyle(current.sectionType.color)
+                    .background(current.sectionType.color.opacity(0.15), in: Capsule())
+            }
+            Spacer()
+            Text(formatTime(audioManager.duration))
+        }
+        .font(.mono(12))
+        .foregroundStyle(Theme.secondaryText)
+
+        HStack(spacing: 30) {
+            Button { skip(-10) } label: { Image(systemName: "gobackward.10") }
+            Button { audioManager.playPause() } label: {
+                Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 46))
+            }
+            Button { skip(10) } label: { Image(systemName: "goforward.10") }
+            SpeedMenuView(manager: audioManager)
+        }
+        .font(.title2)
+        .foregroundStyle(Theme.accent)
+        .buttonStyle(.plain)
+    }
+
+    private func skip(_ seconds: Double) {
+        guard audioManager.duration > 0 else { return }
+        audioManager.seek(to: min(max((audioManager.currentTime + seconds) / audioManager.duration, 0), 1))
+    }
+
+    /// The section that most recently started at or before `ms`, children included.
+    private func currentSection(in sections: [Section], atMs ms: Double) -> Section? {
+        func flatten(_ list: [Section]) -> [Section] { list.flatMap { [$0] + flatten($0.children) } }
+        return flatten(sections)
+            .filter { ($0.startTimeMs.map(Double.init) ?? .infinity) <= ms }
+            .max { ($0.startTimeMs ?? 0) < ($1.startTimeMs ?? 0) }
+    }
+}
+
+/// A bar split into the piece's top-level sections (coloured by type), with a playhead.
+/// Dragging or tapping it seeks when `onSeek` is provided.
+struct SectionTimeline: View {
+    let sections: [Section]
+    let totalMs: Double
+    let progress: Double
+    let onSeek: ((Double) -> Void)?
+
+    private struct Segment: Identifiable {
+        let id: UUID
+        let type: SectionType
+        let start: Double
+        let end: Double
+    }
+
+    /// Top-level sections with a start time; a missing end runs to the next section or the end.
+    private var segments: [Segment] {
+        let timed = sections
+            .filter { $0.startTimeMs != nil }
+            .sorted { ($0.startTimeMs ?? 0) < ($1.startTimeMs ?? 0) }
+        return timed.enumerated().map { index, section in
+            let start = Double(section.startTimeMs ?? 0)
+            let next = index + 1 < timed.count ? timed[index + 1].startTimeMs.map(Double.init) : nil
+            return Segment(
+                id: section.id,
+                type: section.sectionType,
+                start: start,
+                end: section.endTimeMs.map(Double.init) ?? next ?? totalMs
+            )
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.divider).frame(height: 10)
+
+                if totalMs > 0 {
+                    ForEach(segments) { segment in
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(segment.type.color.opacity(0.6))
+                            .frame(width: max(3, width * (segment.end - segment.start) / totalMs - 1.5), height: 10)
+                            .offset(x: width * segment.start / totalMs)
+                    }
+                }
+
+                if onSeek != nil {
+                    Capsule()
+                        .fill(Theme.primaryText)
+                        .frame(width: 3, height: 24)
+                        .offset(x: min(max(width * progress - 1.5, 0), width - 3))
+                }
+            }
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0).onChanged { value in
+                    onSeek?(min(max(value.location.x / width, 0), 1))
+                },
+                including: onSeek == nil ? .none : .all
+            )
+        }
+        .frame(height: 28)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Sections timeline")
+    }
+}
+
+// MARK: - Progress
+
+/// The five study steps in order. Tap a step to mark it done or not done.
+struct PieceProgressStepper: View {
+    let piece: Piece
+    @Environment(DataProvider.self) private var dataProvider
+
+    private struct Step {
+        let label: String
+        let icon: String
+        let keyPath: WritableKeyPath<Piece, Bool>
+    }
+
+    private let steps = [
+        Step(label: "Listened", icon: "ear", keyPath: \.listened),
+        Step(label: "Score", icon: "book", keyPath: \.scoreRead),
+        Step(label: "Transcribed", icon: "list.clipboard", keyPath: \.transcribed),
+        Step(label: "Analyzed", icon: "chart.bar.doc.horizontal", keyPath: \.analyzed),
+        Step(label: "Played", icon: "guitars", keyPath: \.played),
+    ]
+
+    private var doneCount: Int { steps.filter { piece[keyPath: $0.keyPath] }.count }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("Progress")
+                    .font(.serif(16, .bold))
+                    .foregroundStyle(Theme.primaryText)
+                Spacer()
+                Text("\(doneCount) of \(steps.count)")
+                    .font(.mono(12))
+                    .foregroundStyle(Theme.secondaryText)
+            }
+
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(steps, id: \.label) { step in
+                    let isOn = piece[keyPath: step.keyPath]
+                    Button { toggle(step.keyPath, label: step.label) } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: isOn ? "checkmark" : step.icon)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(isOn ? Theme.accentOn : Theme.secondaryText)
+                                .frame(width: 38, height: 38)
+                                .background(isOn ? Theme.accent : Theme.cardFill, in: Circle())
+                            Text(step.label)
+                                .font(.sans(11, isOn ? .semibold : .regular))
+                                .foregroundStyle(isOn ? Theme.primaryText : Theme.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(step.label)
+                    .accessibilityValue(isOn ? "Done" : "Not done")
+                }
+            }
+        }
+        .padding(14)
+        .cardSurface(cornerRadius: 14)
+    }
+
+    private func toggle(_ keyPath: WritableKeyPath<Piece, Bool>, label: String) {
+        var updated = piece
+        updated[keyPath: keyPath].toggle()
+        Task {
+            do {
+                try await dataProvider.savePiece(updated)
+            } catch {
+                // savePiece has already rolled the change back.
+                dataProvider.report(error, while: "update \(label.lowercased())")
+            }
+        }
+    }
+}
+
+// MARK: - Edit sheet
+
+/// Edits a piece's metadata in a standard form.
+struct PieceEditSheet: View {
+    let piece: Piece
+    let work: Work
+    @Environment(DataProvider.self) private var dataProvider
+    @Environment(\.dismiss) private var dismiss
+
+    /// Codes of the `difficulty_level` catalog (the column is a foreign key to it); nil clears the value.
+    private static let difficultyOptions: [String?] = [nil, "beginner", "intermediate", "advanced", "expert"]
+
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+    @State private var title: String
+    @State private var pieceNumber: String
+    @State private var key: String
+    @State private var mode: String
+    @State private var tempo: String
+    @State private var timeSignature: String
+    @State private var form: String
+    @State private var feel: String
+    @State private var difficulty: String?
+    @State private var genreId: UUID?
+    @State private var durationMin: String
+    @State private var durationSec: String
+    @State private var composer: String
+    @State private var librettist: String
+    @State private var copyright: String
+    @State private var language: String
+    @State private var scene: String
+    @State private var timecode: String
+
+    init(piece: Piece, work: Work) {
+        self.piece = piece
+        self.work = work
+        _title = State(initialValue: piece.title)
+        _pieceNumber = State(initialValue: piece.pieceNumber.map(String.init) ?? "")
+        _key = State(initialValue: piece.keySignature ?? "")
+        _mode = State(initialValue: piece.modalFlavor ?? "")
+        _tempo = State(initialValue: piece.tempoBPM.map {
+            $0.formatted(.number.precision(.fractionLength(0...2)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
+        } ?? "")
+        _timeSignature = State(initialValue: piece.timeSignature ?? "")
+        _form = State(initialValue: piece.form ?? "")
+        _feel = State(initialValue: piece.feel ?? "")
+        _difficulty = State(initialValue: piece.difficultyLevel)
+        _genreId = State(initialValue: piece.genreId)
+        let seconds = (piece.durationMS ?? 0) / 1000
+        _durationMin = State(initialValue: piece.durationMS == nil ? "" : String(seconds / 60))
+        _durationSec = State(initialValue: piece.durationMS == nil ? "" : String(seconds % 60))
+        _composer = State(initialValue: piece.composer ?? "")
+        _librettist = State(initialValue: piece.librettist ?? "")
+        _copyright = State(initialValue: piece.copyright ?? "")
+        _language = State(initialValue: piece.language ?? "")
+        _scene = State(initialValue: piece.sceneDescription ?? "")
+        _timecode = State(initialValue: piece.timecode ?? "")
+    }
+
+    /// Combined duration in milliseconds, or nil when both fields are blank.
+    private var draftDurationMS: Int? {
+        let total = (Int(durationMin.trimmed) ?? 0) * 60 + (Int(durationSec.trimmed) ?? 0)
+        return total > 0 ? total * 1000 : nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                SwiftUI.Section("General") {
+                    TextField("Title", text: $title)
+                    TextField("Track number", text: $pieceNumber)
+                        .keyboardType(.numberPad)
+                    HStack {
+                        Text("Duration")
+                        Spacer()
+                        TextField("min", text: $durationMin)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 56)
+                        Text(":")
+                        TextField("sec", text: $durationSec)
+                            .keyboardType(.numberPad)
+                            .frame(width: 56)
+                    }
+                }
+
+                SwiftUI.Section("Music") {
+                    TextField("Key (e.g. E minor)", text: $key)
+                    TextField("Mode (e.g. dorian)", text: $mode)
+                    TextField("Tempo (BPM)", text: $tempo)
+                        .keyboardType(.decimalPad)
+                    TextField("Time signature (e.g. 4/4)", text: $timeSignature)
+                    TextField("Form (e.g. AABA)", text: $form)
+                    TextField("Feel", text: $feel)
+                    if !dataProvider.genreOptions.isEmpty {
+                        Picker("Genre", selection: $genreId) {
+                            Text("None").tag(UUID?.none)
+                            ForEach(dataProvider.genreOptions) { Text($0.label).tag(UUID?.some($0.id)) }
+                        }
+                    }
+                    Picker("Difficulty", selection: $difficulty) {
+                        ForEach(Self.difficultyOptions, id: \.self) { option in
+                            Text(option?.capitalized ?? "—").tag(option)
+                        }
+                    }
+                }
+
+                SwiftUI.Section("Credits") {
+                    TextField("Composer", text: $composer)
+                    TextField("Librettist", text: $librettist)
+                    TextField("Copyright", text: $copyright)
+                    TextField("Language", text: $language)
+                }
+
+                if work.workType.showsFilmFields {
+                    SwiftUI.Section("Film") {
+                        TextField("Scene", text: $scene, axis: .vertical)
+                            .lineLimit(2...5)
+                        TextField("Time code (e.g. 01:23:45)", text: $timecode)
+                    }
+                }
+
+                if let errorMessage {
+                    SwiftUI.Section { Text(errorMessage).foregroundStyle(.red) }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle("Edit Piece")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if isSaving {
+                        ProgressView()
+                    } else {
+                        Button("Save") { save() }
+                            .fontWeight(.semibold)
+                            .disabled(title.trimmed.isEmpty)
+                    }
+                }
+            }
+            .interactiveDismissDisabled(isSaving)
+        }
+    }
+
+    private func save() {
+        isSaving = true
+        errorMessage = nil
+        Task {
+            do {
+                let update = PieceUpdate(
+                    title: title.trimmed,
+                    piece_number: Int(pieceNumber.trimmed),
+                    language: language.trimmedOrNil,
+                    composer: composer.trimmedOrNil,
+                    librettist: librettist.trimmedOrNil,
+                    copyright: copyright.trimmedOrNil,
+                    key_signature: key.trimmedOrNil,
+                    modal_flavor: mode.trimmedOrNil,
+                    time_signature: timeSignature.trimmedOrNil,
+                    tempo_bpm: Double(tempo.trimmed.replacingOccurrences(of: ",", with: ".")),
+                    duration_ms: draftDurationMS,
+                    difficulty_level: difficulty,
+                    feel: feel.trimmedOrNil,
+                    // Without the genre list loaded the picker has nothing to show, so leave the genre alone.
+                    genre_id: dataProvider.genreOptions.isEmpty ? nil : .some(genreId),
+                    form: form.trimmedOrNil,
+                    scene_description: scene.trimmedOrNil,
+                    time_code: timecode.trimmedOrNil
+                )
+                try await dataProvider.updatePieceFields(id: piece.id, update: update)
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isSaving = false
         }
     }
 }
@@ -476,10 +817,11 @@ struct PieceEmptyState: View {
 
     var body: some View {
         Text(text)
-            .font(.sans(13))
+            .font(.sans(14))
             .foregroundStyle(Theme.secondaryText)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 40)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
     }
 }
 
@@ -492,17 +834,39 @@ struct DetailCard: View {
     var body: some View {
         VStack(spacing: 4) {
             Text(value ?? "—")
-                .font(.serif(16, .bold))
+                .font(.serif(17, .bold))
                 .foregroundStyle(Theme.primaryText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(label)
-                .font(.sans(11))
+                .font(.sans(12))
                 .foregroundStyle(Theme.secondaryText)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 16)
-        .cardSurface(cornerRadius: 8)
+        .cardSurface(cornerRadius: 12)
+    }
+}
+
+// MARK: - Section styling
+
+extension SectionType {
+    /// Colour used for a section's badge and its segment on the timeline.
+    var color: Color {
+        switch self {
+        case .intro, .outro: .blue
+        case .verse: .green
+        case .chorus: .orange
+        case .bridge, .transition: .purple
+        case .solo: .red
+        case .preChorus: .yellow
+        case .interlude: .teal
+        case .exposition, .development, .recapitulation: .indigo
+        case .coda: .mint
+        case .theme, .variation: .cyan
+        case .scene: .pink
+        case .other: .secondary
+        }
     }
 }
 
@@ -518,16 +882,16 @@ struct SectionRowView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 // Section type badge
-                Text(section.sectionType.displayName.uppercased())
-                    .font(.mono(9, .semibold))
+                Text(section.sectionType.displayName)
+                    .font(.mono(10, .semibold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(sectionColor.opacity(0.18), in: Capsule())
-                    .foregroundStyle(sectionColor)
+                    .background(section.sectionType.color.opacity(0.18), in: Capsule())
+                    .foregroundStyle(section.sectionType.color)
 
                 // Label
                 Text(section.label?.isEmpty == false ? section.label! : section.sectionType.displayName)
-                    .font(.serif(13, .semibold))
+                    .font(.serif(14, .semibold))
                     .foregroundStyle(Theme.primaryText)
 
                 Spacer()
@@ -540,9 +904,9 @@ struct SectionRowView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "play.circle")
-                                .font(.system(size: 11))
+                                .font(.system(size: 12))
                             Text(timeString(Double(start)) + (section.endTimeMs.map { " – " + timeString(Double($0)) } ?? ""))
-                                .font(.mono(10))
+                                .font(.mono(11))
                         }
                         .foregroundStyle(Theme.secondaryText)
                     }
@@ -584,155 +948,6 @@ struct SectionRowView: View {
 
     private func timeString(_ ms: Double) -> String {
         let totalSeconds = Int(ms / 1000)
-        let min = totalSeconds / 60
-        let sec = totalSeconds % 60
-        return String(format: "%d:%02d", min, sec)
-    }
-
-    private var sectionColor: Color {
-        switch section.sectionType {
-        case .intro, .outro: .blue
-        case .verse: .green
-        case .chorus: .orange
-        case .bridge, .transition: .purple
-        case .solo: .red
-        case .preChorus: .yellow
-        case .interlude: .teal
-        case .exposition, .development, .recapitulation: .indigo
-        case .coda: .mint
-        case .theme, .variation: .cyan
-        case .scene: .pink
-        case .other: .secondary
-        }
-    }
-}
-
-// MARK: - Piece Status Row
-
-struct PieceStatusRow: View {
-    let piece: Piece
-    @Environment(DataProvider.self) private var dataProvider
-
-    private struct StatusItem {
-        let label: String
-        let icon: String
-        let color: Color
-        let isOn: Bool
-        let keyPath: WritableKeyPath<Piece, Bool>
-    }
-
-    private var items: [StatusItem] {
-        [
-            StatusItem(label: "Listened", icon: "ear", color: .blue, isOn: piece.listened, keyPath: \.listened),
-            StatusItem(label: "Score", icon: "book", color: .orange, isOn: piece.scoreRead, keyPath: \.scoreRead),
-            StatusItem(label: "Transcribed", icon: "list.clipboard", color: .green, isOn: piece.transcribed, keyPath: \.transcribed),
-            StatusItem(label: "Analyzed", icon: "chart.bar.doc.horizontal", color: .purple, isOn: piece.analyzed, keyPath: \.analyzed),
-            StatusItem(label: "Played", icon: "guitars", color: .red, isOn: piece.played, keyPath: \.played),
-        ]
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(items, id: \.label) { item in
-                Button {
-                    toggle(item.keyPath)
-                } label: {
-                    VStack(spacing: 6) {
-                        Circle()
-                            .fill(item.isOn ? Theme.accent : Color.clear)
-                            .frame(width: 11, height: 11)
-                            .overlay(
-                                Circle()
-                                    .stroke(item.isOn ? Color.clear : Theme.tertiaryText.opacity(0.5), lineWidth: 1.5)
-                            )
-                        Text(item.label)
-                            .font(.sans(10))
-                            .foregroundStyle(item.isOn ? Theme.primaryText : Theme.tertiaryText)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(item.label)
-                .accessibilityValue(item.isOn ? "Done" : "Not done")
-            }
-        }
-        .padding(.vertical, 12)
-        .cardSurface(cornerRadius: 12)
-    }
-
-    private func toggle(_ keyPath: WritableKeyPath<Piece, Bool>) {
-        var updated = piece
-        updated[keyPath: keyPath].toggle()
-        Task {
-            do {
-                try await dataProvider.savePiece(updated)
-            } catch {
-                // savePiece has already rolled the change back.
-                dataProvider.report(error, while: "update the piece")
-            }
-        }
-    }
-}
-
-// MARK: - Status Filter Bar
-
-struct StatusFilterBar: View {
-    @Environment(DataProvider.self) private var dataProvider
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // Selecting a status HIDES pieces that already have it, leaving what's still to do.
-            Text(dataProvider.isFiltering ? "Hiding pieces already…" : "Hide pieces already…")
-                .font(.sans(11))
-                .foregroundStyle(Theme.secondaryText)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(PieceStatusFilter.allCases, id: \.self) { filter in
-                        let isActive = dataProvider.activeFilters.contains(filter)
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                if isActive {
-                                    dataProvider.activeFilters.remove(filter)
-                                } else {
-                                    dataProvider.activeFilters.insert(filter)
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: filter.icon)
-                                    .font(.body)
-                                Text(filter.label)
-                                    .font(.caption.weight(.medium))
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(isActive ? AnyShapeStyle(filter.color.opacity(0.15)) : AnyShapeStyle(.fill.quaternary))
-                            .foregroundStyle(isActive ? filter.color : .secondary)
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isActive ? .isSelected : [])
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct StatusFilterToolbar: ToolbarContent {
-    @Environment(DataProvider.self) private var dataProvider
-    @Binding var showingFilters: Bool
-
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            Button {
-                withAnimation { showingFilters.toggle() }
-            } label: {
-                Image(systemName: dataProvider.isFiltering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .foregroundStyle(dataProvider.isFiltering ? Color.accentColor : .secondary)
-            }
-        }
+        return String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
     }
 }

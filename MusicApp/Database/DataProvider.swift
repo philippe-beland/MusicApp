@@ -59,8 +59,49 @@ class DataProvider {
         actionError = "Couldn't \(action): \(error.localizedDescription)"
     }
 
+    /// The genre tree (roots and subgenres), for the genre pickers.
+    var genreTree: [GenreRow] = []
+
+    struct GenreOption: Identifiable, Hashable {
+        let id: UUID
+        /// Full path, e.g. "Rock › Metal › Thrash Metal".
+        let label: String
+    }
+
+    /// Every genre as a flat list in tree order (roots in the app's usual order, children by name).
+    var genreOptions: [GenreOption] {
+        let byParent = Dictionary(grouping: genreTree, by: \.parent_id)
+        func rank(_ row: GenreRow) -> Int {
+            guard row.parent_id == nil else { return 0 }
+            let root = row.slug.flatMap { Genre(slug: $0) } ?? .other
+            return Genre.allCases.firstIndex(of: root) ?? Genre.allCases.count
+        }
+        func walk(_ parent: UUID?, _ path: [String]) -> [GenreOption] {
+            (byParent[parent] ?? [])
+                .sorted { rank($0) != rank($1) ? rank($0) < rank($1) : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                .flatMap { row -> [GenreOption] in
+                    let here = path + [row.name]
+                    return [GenreOption(id: row.id, label: here.joined(separator: " › "))] + walk(row.id, here)
+                }
+        }
+        return walk(nil, [])
+    }
+
     /// When each piece was marked listened; drives the "Recently Listened" carousel.
     var listenedAt: [UUID: Date] = [:]
+
+    /// Pieces in the order they were last marked listened, newest first.
+    func recentlyListenedPieces(limit: Int = 30) -> [(piece: Piece, work: Work)] {
+        var lookup: [UUID: (piece: Piece, work: Work)] = [:]
+        for work in works {
+            for piece in work.pieces where listenedAt[piece.id] != nil { lookup[piece.id] = (piece, work) }
+        }
+        return listenedAt
+            .sorted { $0.value > $1.value }
+            .compactMap { lookup[$0.key] }
+            .prefix(limit)
+            .map { $0 }
+    }
 
     /// Works with a listened piece, most recently listened first.
     var recentlyListenedWorks: [Work] {
@@ -119,6 +160,7 @@ class DataProvider {
             (artists, works) = try await (loadedArtists, loadedWorks)
             // Optional: the table comes from migration 013, so a missing one must not fail the load.
             listenedAt = (try? await fetchListenedDates()) ?? listenedAt
+            if let tree: [GenreRow] = try? await fetchAllRows("genre") { genreTree = tree }
         } catch {
             self.error = error.localizedDescription
         }
@@ -167,9 +209,27 @@ class DataProvider {
             fresh.files = piece.files
             fresh.sections = piece.sections
             fresh.credits = piece.credits
-            fresh.genre = piece.genre
-            fresh.genreName = piece.genreName
+            let (genre, genreName) = resolveGenre(row.genreId, in: genreById)
+            fresh.genre = genre
+            fresh.genreName = genreName
             piece = fresh
+        }
+    }
+
+    private var genreById: [UUID: GenreRow] {
+        Dictionary(genreTree.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Sets (or clears, with nil) the genre of every piece in a work, then updates them in memory.
+    func setGenre(workId: UUID, genreId: UUID?) async throws {
+        try await updatePieces(workId: workId, update: PieceUpdate(genre_id: genreId))
+        let (genre, genreName) = resolveGenre(genreId, in: genreById)
+        mutateWork(id: workId) { work in
+            for index in work.pieces.indices {
+                work.pieces[index].genreId = genreId
+                work.pieces[index].genre = genre
+                work.pieces[index].genreName = genreName
+            }
         }
     }
 

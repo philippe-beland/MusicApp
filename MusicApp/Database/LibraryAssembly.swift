@@ -2,7 +2,7 @@ import Foundation
 
 /// A row of the `genre` tree. Pieces store a `genre_id` that may point at a subgenre;
 /// the root of its chain is what maps onto the app's `Genre` enum.
-struct GenreRow: Codable, Sendable {
+struct GenreRow: Codable, Sendable, Hashable, Identifiable {
     let id: UUID
     let name: String
     let slug: String?
@@ -10,7 +10,7 @@ struct GenreRow: Codable, Sendable {
 }
 
 /// Walks a genre id up to its root and returns (root category enum, specific name).
-private func resolveGenre(_ id: UUID?, in dict: [UUID: GenreRow]) -> (Genre?, String?) {
+func resolveGenre(_ id: UUID?, in dict: [UUID: GenreRow]) -> (Genre?, String?) {
     guard let id, var row = dict[id] else { return (nil, nil) }
     let specificName = row.name
     while let parentId = row.parent_id, let parent = dict[parentId] {

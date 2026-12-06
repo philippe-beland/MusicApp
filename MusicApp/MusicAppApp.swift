@@ -22,9 +22,6 @@ struct MusicAppApp: App {
             .environment(dataProvider)
             .environment(discoverProvider)
             .environment(audioManager)
-            // The Theme palette is light-only; force light rendering so system
-            // surfaces (materials, forms, menus, bars) match it in dark mode too.
-            .preferredColorScheme(.light)
             .task {
                 await authManager.checkSession()
                 await dataProvider.loadAll()

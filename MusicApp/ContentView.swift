@@ -1,79 +1,37 @@
 import SwiftUI
 
-/// The two top-level functions of the app, switched via a segmented control at
-/// the top of the root screen (rather than a tab bar).
-enum AppSection: String, CaseIterable, Identifiable {
-    case library, discover
-
-    var id: Self { self }
-
-    var label: String {
-        switch self {
-        case .library: "Library"
-        case .discover: "Discover"
-        }
-    }
-}
-
-/// Compact corner control that flips to the *other* section. Sits in each
-/// screen's header rather than a full-width segmented bar.
-struct SectionSwitchButton: View {
-    @Binding var selection: AppSection
-
-    private var other: AppSection {
-        selection == .library ? .discover : .library
-    }
-
-    var body: some View {
-        Button {
-            withAnimation { selection = other }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(other.label)
-                    .font(.sans(13, .semibold))
-            }
-            .foregroundStyle(Theme.accent)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Theme.accentTint, in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
+/// Top-level destinations. The tab view adapts: a bottom tab bar on iPhone, a top bar that
+/// can become a sidebar on iPad, and a sidebar on Mac.
+enum AppTab: Hashable {
+    case today, library, discover
 }
 
 struct ContentView: View {
     @Environment(AudioPlayerManager.self) private var audioManager
     @Environment(DataProvider.self) private var dataProvider
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showingFullPlayer = false
-    @State private var section: AppSection = .library
+    @State private var tab: AppTab = .today
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            // Two top-level sections switched via a segmented control in each
-            // screen's header. Settings is still reached via a gear button in
-            // the Library header (presented as a sheet) rather than a tab.
-            Group {
-                switch section {
-                case .library: LibraryView(section: $section)
-                case .discover: DiscoverView(section: $section)
-                }
+        TabView(selection: $tab) {
+            Tab("Today", systemImage: "sun.max", value: AppTab.today) {
+                TodayView().miniPlayerInset(audioManager, expand: $showingFullPlayer)
             }
-            .padding(.bottom, audioManager.isLoaded ? 72 : 0)
-            // Theme fonts are sized when created, so rebuild the screens when the text size changes.
-            .id(dynamicTypeSize)
-
-            if audioManager.isLoaded {
-                VStack(spacing: 0) {
-                    Divider()
-                    MiniPlayerBar(manager: audioManager, onExpand: { showingFullPlayer = true })
-                }
-                .transition(.move(edge: .bottom))
+            Tab("Library", systemImage: "books.vertical", value: AppTab.library) {
+                LibraryView().miniPlayerInset(audioManager, expand: $showingFullPlayer)
+            }
+            Tab("Discover", systemImage: "sparkles", value: AppTab.discover) {
+                DiscoverView().miniPlayerInset(audioManager, expand: $showingFullPlayer)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: audioManager.isLoaded)
+        .tabViewStyle(.sidebarAdaptable)
+        .modifier(PlayerAccessory(manager: audioManager, expand: $showingFullPlayer))
+        // Very large accessibility sizes break the dense rows; cap just past the standard range.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .sheet(isPresented: $showingFullPlayer) {
+            NowPlayingView(manager: audioManager)
+                .presentationDragIndicator(.visible)
+        }
         .alert("Something went wrong", isPresented: Binding(
             get: { dataProvider.actionError != nil },
             set: { if !$0 { dataProvider.actionError = nil } }
@@ -82,10 +40,53 @@ struct ContentView: View {
         } message: {
             Text(dataProvider.actionError ?? "")
         }
-        .sheet(isPresented: $showingFullPlayer) {
-            NowPlayingView(manager: audioManager)
-                .presentationDragIndicator(.visible)
+    }
+}
+
+// MARK: - Mini player placement
+
+/// iOS 26.1+: the mini player is the tab bar's bottom accessory (it sits above the tab bar and
+/// collapses inline with it). Earlier systems get `miniPlayerInset` on each tab instead.
+private struct PlayerAccessory: ViewModifier {
+    let manager: AudioPlayerManager
+    @Binding var expand: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: manager.isLoaded) {
+                MiniPlayerBar(manager: manager, onExpand: { expand = true })
+            }
+        } else {
+            content
         }
+    }
+}
+
+private struct MiniPlayerInset: ViewModifier {
+    let manager: AudioPlayerManager
+    @Binding var expand: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                if manager.isLoaded {
+                    VStack(spacing: 0) {
+                        Divider()
+                        MiniPlayerBar(manager: manager, onExpand: { expand = true })
+                    }
+                    .background(.bar)
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    /// Shows the mini player above the tab bar on systems without the bottom accessory.
+    fileprivate func miniPlayerInset(_ manager: AudioPlayerManager, expand: Binding<Bool>) -> some View {
+        modifier(MiniPlayerInset(manager: manager, expand: expand))
     }
 }
 

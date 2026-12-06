@@ -50,34 +50,43 @@ extension Color {
     }
 }
 
+extension Color {
+    /// A color that follows the system appearance: `light` in light mode, `dark` in dark mode.
+    init(light: Color, dark: Color) {
+        self.init(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light) })
+    }
+}
+
 // MARK: - Design tokens
 
 /// Central palette + hue helpers for the redesign. Reference these instead of
 /// hardcoding colors so screens stay consistent with the handoff.
 enum Theme {
     // Surfaces & text.
-    // Readability model: a light-grey screen background with *white* card
-    // surfaces (hairline-bordered) so text always sits on pure white, plus
-    // near-black text. `cardFill` remains a grey used only for small chips,
-    // pills, and inset fields — never behind paragraphs of text.
-    static let background = Color(oklch: 0.958, 0, 0)  // light-grey screen bg
-    static let surface = Color.white                   // cards / form rows
-    static let cardFill = Color(oklch: 0.92, 0, 0)     // chips, pills, inset fields
-    static let cardFillPressed = Color(oklch: 0.89, 0, 0)
-    static let primaryText = Color(oklch: 0.20, 0, 0)
-    static let secondaryText = Color(oklch: 0.40, 0, 0)
-    static let tertiaryText = Color(oklch: 0.52, 0, 0)
-    static let divider = Color(oklch: 0.85, 0, 0)
-    static let border = Color(oklch: 0.89, 0, 0)
+    // Readability model: a grouped screen background with raised card surfaces
+    // (hairline-bordered), so text always sits on the highest-contrast surface.
+    // `cardFill` is used only for small chips, pills, and inset fields — never
+    // behind paragraphs of text. Every token has a light and a dark value.
+    // Warm neutrals: a faint amber hue (about 60–80°) keeps greys from feeling cold or flat.
+    static let background = Color(light: Color(oklch: 0.955, 0.012, 80), dark: Color(oklch: 0.175, 0.014, 55))
+    static let surface = Color(light: Color(oklch: 0.985, 0.006, 80), dark: Color(oklch: 0.225, 0.016, 55))
+    static let cardFill = Color(light: Color(oklch: 0.915, 0.014, 80), dark: Color(oklch: 0.285, 0.018, 55))
+    static let cardFillPressed = Color(light: Color(oklch: 0.885, 0.016, 80), dark: Color(oklch: 0.325, 0.02, 55))
+    static let primaryText = Color(light: Color(oklch: 0.22, 0.01, 60), dark: Color(oklch: 0.95, 0.01, 80))
+    static let secondaryText = Color(light: Color(oklch: 0.41, 0.012, 60), dark: Color(oklch: 0.77, 0.014, 75))
+    static let tertiaryText = Color(light: Color(oklch: 0.52, 0.012, 60), dark: Color(oklch: 0.63, 0.014, 70))
+    static let divider = Color(light: Color(oklch: 0.85, 0.012, 75), dark: Color(oklch: 0.34, 0.016, 55))
+    static let border = Color(light: Color(oklch: 0.89, 0.012, 75), dark: Color(oklch: 0.31, 0.016, 55))
 
     // Accent (links, active states, transport controls) — a clear, saturated
-    // blue. Lightness is kept at 0.48 so small text like the "Edit" toolbar
-    // link still has strong contrast on white.
-    static let accent = Color(oklch: 0.48, 0.17, 257)
-    static let accentPressed = Color(oklch: 0.40, 0.17, 257)
-    static let accentOn = Color(oklch: 0.97, 0.01, 257) // text on accent fills
+    // blue. Light mode keeps lightness at 0.48 so small text still has strong
+    // contrast on white; dark mode uses a lighter blue for the same reason.
+    static let accent = Color(light: Color(oklch: 0.48, 0.17, 257), dark: Color(oklch: 0.72, 0.14, 257))
+    static let accentPressed = Color(light: Color(oklch: 0.40, 0.17, 257), dark: Color(oklch: 0.80, 0.12, 257))
+    static let accentOn = Color(light: Color(oklch: 0.97, 0.01, 257), dark: Color(oklch: 0.20, 0.02, 257)) // text on accent fills
     /// Tint used behind the now-playing row / active states.
-    static let accentTint = Color(oklch: 0.48, 0.17, 257, opacity: 0.12)
+    static let accentTint = Color(light: Color(oklch: 0.48, 0.17, 257, opacity: 0.12),
+                                  dark: Color(oklch: 0.72, 0.14, 257, opacity: 0.20))
 
     // MARK: Per-entity hue tinting
 
@@ -119,32 +128,42 @@ enum Theme {
 // MARK: - Typography
 
 extension Font {
-    /// Global multiplier applied to every themed font. The handoff sizes are a
-    /// dense reference; this scales them up uniformly for on-device legibility.
-    /// Bump this single value to enlarge (or shrink) all themed text at once.
-    static let themeScale: CGFloat = 1.15
+    /// Design used for large titles (20pt and up). Set to `.default` for the plain system font everywhere.
+    private static let titleDesign: Font.Design = .serif
 
-    /// Scales a point size with the user's Dynamic Type setting, capped so fixed-width rows stay usable.
-    /// The theme fonts are fixed-size system fonts, so they are scaled here instead of via text styles;
-    /// ContentView re-creates its content when the setting changes so existing screens pick it up.
-    private static func scaled(_ size: CGFloat) -> CGFloat {
-        let base = size * themeScale
-        return min(UIFontMetrics(forTextStyle: .body).scaledValue(for: base), base * 1.9)
+    /// Themed fonts are built on the system text styles, so every screen follows Dynamic Type.
+    /// Call sites pass a reference point size, which picks a style; nothing renders below `.footnote`
+    /// (13pt), because the old 9–12pt labels were too small to read comfortably.
+    private static func textStyle(for size: CGFloat) -> Font.TextStyle {
+        switch size {
+        case ..<13: .footnote
+        case ..<15: .subheadline
+        case ..<17: .callout
+        case ..<19: .body
+        case ..<22: .title3
+        case ..<25: .title2
+        case ..<32: .title
+        default: .largeTitle
+        }
     }
 
-    /// Serif face for headings, titles, and entity names (handoff: Source Serif 4).
+    /// Titles and entity names. Large sizes use the title design; smaller ones fall back to the
+    /// regular system font at a semibold weight, which reads better than a small serif.
     static func serif(_ size: CGFloat, _ weight: Font.Weight = .bold) -> Font {
-        .system(size: scaled(size), weight: weight, design: .serif)
+        if size >= 20 {
+            return .system(textStyle(for: size), design: titleDesign, weight: weight)
+        }
+        return .system(textStyle(for: size), design: .default, weight: weight == .bold ? .semibold : weight)
     }
 
-    /// Sans face for body copy and UI labels (handoff: Work Sans).
+    /// Body copy and UI labels.
     static func sans(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: scaled(size), weight: weight, design: .default)
+        .system(textStyle(for: size), design: .default, weight: weight)
     }
 
-    /// Mono face for counts, durations, and timestamps (handoff: IBM Plex Mono).
+    /// Counts, durations and timestamps: the regular font with fixed-width digits, so numbers line up.
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        .system(size: scaled(size), weight: weight, design: .monospaced)
+        .system(textStyle(for: size), design: .default, weight: weight).monospacedDigit()
     }
 }
 
@@ -211,7 +230,7 @@ struct HueAvatar: View {
             .overlay {
                 Text(initials)
                     .font(.serif(size * 0.4, .bold))
-                    .foregroundStyle(Theme.accentOn)
+                    .foregroundStyle(.white)
             }
             .frame(width: size, height: size)
     }
@@ -237,7 +256,8 @@ extension View {
 extension Theme {
     /// Accent-tinted border that marks a control as editable when a detail
     /// screen is in edit mode — the visual cue that "this text is now a field".
-    static let editBorder = Color(oklch: 0.48, 0.17, 257, opacity: 0.45)
+    static let editBorder = Color(light: Color(oklch: 0.48, 0.17, 257, opacity: 0.45),
+                                  dark: Color(oklch: 0.72, 0.14, 257, opacity: 0.55))
 }
 
 extension View {
@@ -265,7 +285,7 @@ struct EditField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label.uppercased())
+            Text(label)
                 .font(.mono(10, .medium))
                 .foregroundStyle(Theme.secondaryText)
             Group {
@@ -296,7 +316,7 @@ struct EditPickerField<T: Hashable>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label.uppercased())
+            Text(label)
                 .font(.mono(10, .medium))
                 .foregroundStyle(Theme.secondaryText)
             Menu {
@@ -341,7 +361,7 @@ struct EditStringList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label.uppercased())
+            Text(label)
                 .font(.mono(10, .medium))
                 .foregroundStyle(Theme.secondaryText)
 

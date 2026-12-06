@@ -19,21 +19,17 @@ private struct WorkGroup: Identifiable {
 
 struct ArtistDetailView: View {
     let artist: Artist
-    let works: [Work]
     @Environment(DataProvider.self) private var dataProvider
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showingNewWork = false
+    @State private var showingEdit = false
     @State private var grouping: ArtistGrouping = .decade
     @State private var typeFilter: WorkType?
 
-    // Inline edit mode: drafts populated on Edit, written back on Save.
-    @State private var isEditing = false
-    @State private var isSaving = false
-    @State private var editError: String?
-    @State private var dName = ""
-    @State private var dType: ArtistType = .person
-    @State private var dCountry = ""
-    @State private var dMembers: [String] = []
-    @State private var dNotes = ""
+    /// Live copy from the data provider, so edits show up while this screen is open.
+    private var liveArtist: Artist {
+        dataProvider.artists.first(where: { $0.id == artist.id }) ?? artist
+    }
 
     private static let yearFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -43,15 +39,15 @@ struct ArtistDetailView: View {
 
     /// "Person · 1770–1827" style subtitle under the artist name.
     private var subtitle: String {
-        var parts = [artist.type.rawValue.capitalized]
+        var parts = [liveArtist.type.rawValue.capitalized]
         if let lifespan { parts.append(lifespan) }
-        else if let country = artist.country { parts.append(country) }
+        else if let country = liveArtist.country?.trimmedOrNil { parts.append(country) }
         return parts.joined(separator: " · ")
     }
 
     private var lifespan: String? {
-        let begin = artist.birthDate.map { Self.yearFormatter.string(from: $0) }
-        let end = artist.deathDate.map { Self.yearFormatter.string(from: $0) }
+        let begin = liveArtist.birthDate.map { Self.yearFormatter.string(from: $0) }
+        let end = liveArtist.deathDate.map { Self.yearFormatter.string(from: $0) }
         switch (begin, end) {
         case let (b?, e?): return "\(b)–\(e)"
         case let (b?, nil): return b
@@ -61,6 +57,27 @@ struct ArtistDetailView: View {
 
     private var liveWorks: [Work] {
         dataProvider.works.filter { $0.artist.id == artist.id }
+    }
+
+    /// "4 works · 31 pieces · 12 analyzed", over all of the artist's works regardless of filters.
+    private var statsLine: String? {
+        let works = liveWorks
+        guard !works.isEmpty else { return nil }
+        let pieces = works.flatMap(\.pieces)
+        var parts = ["\(works.count) \(works.count == 1 ? "work" : "works")"]
+        if !pieces.isEmpty {
+            parts.append("\(pieces.count) \(pieces.count == 1 ? "piece" : "pieces")")
+            let analyzed = pieces.filter(\.analyzed).count
+            if analyzed > 0 { parts.append("\(analyzed) analyzed") }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The cover that colours this page: the artist's most recent work that has artwork.
+    private var washWork: Work? {
+        liveWorks
+            .filter { $0.artworkURL != nil }
+            .max { ($0.releaseDate ?? .distantPast) < ($1.releaseDate ?? .distantPast) }
     }
 
     private var displayedWorks: [Work] {
@@ -80,7 +97,7 @@ struct ArtistDetailView: View {
         }
     }
 
-    /// Work types present among this artist's works (for the filter pills).
+    /// Work types present among this artist's works (for the filter chips).
     private var availableTypes: [WorkType] {
         let present = Set(sortedWorks.map(\.workType))
         return WorkType.allCases.filter { present.contains($0) }
@@ -109,244 +126,142 @@ struct ArtistDetailView: View {
             let buckets = Dictionary(grouping: filteredWorks) { $0.genre }
             return Genre.allCases.compactMap { genre in
                 guard let works = buckets[genre], !works.isEmpty else { return nil }
-                return WorkGroup(id: genre.rawValue, title: genre.displayName.uppercased(),
+                return WorkGroup(id: genre.rawValue, title: genre.displayName,
                                  hue: Theme.hue(for: genre), works: works)
             }
         case .type:
             let buckets = Dictionary(grouping: filteredWorks) { $0.workType }
             return WorkType.allCases.compactMap { type in
                 guard let works = buckets[type], !works.isEmpty else { return nil }
-                return WorkGroup(id: type.rawValue, title: type.rawValue.capitalized.uppercased(),
-                                 hue: nil, works: works)
+                return WorkGroup(id: type.rawValue, title: type.rawValue.capitalized, hue: nil, works: works)
             }
         }
     }
+
+    // MARK: Body
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                // Artist header
-                VStack(spacing: 10) {
-                    HueAvatar(
-                        hue: Theme.stableHue(for: artist.name),
-                        initials: String(artist.name.prefix(1)).uppercased(),
-                        size: 88
-                    )
-
-                    if isEditing {
-                        TextField("Name", text: $dName)
-                            .font(.serif(22, .bold))
-                            .foregroundStyle(Theme.primaryText)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .editSurface()
-                    } else {
-                        Text(artist.name)
-                            .font(.serif(22, .bold))
-                            .foregroundStyle(Theme.primaryText)
-                            .multilineTextAlignment(.center)
-                    }
-
-                    Text(subtitle)
-                        .font(.sans(12))
-                        .foregroundStyle(Theme.secondaryText)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 8)
-
-                if isEditing {
-                    editContent
-                }
-
-                // Works by this artist, grouped and filterable
-                if !isEditing, !sortedWorks.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            SectionHeaderLabel(title: "Works", count: filteredWorks.count)
-                            Spacer()
-                            groupingMenu
-                        }
-
-                        if availableTypes.count > 1 {
-                            typeFilterPills
-                        }
-
-                        ForEach(groups) { group in
-                            VStack(alignment: .leading, spacing: 6) {
-                                WorkGroupHeader(title: group.title, hue: group.hue)
-                                VStack(spacing: 4) {
-                                    ForEach(group.works) { work in
-                                        NavigationLink(destination: WorkDetailView(work: work)) {
-                                            ArtistWorkRow(work: work)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Editable fields shown even when empty ("—") so gaps are visible.
-                if !isEditing {
-                    VStack(alignment: .leading, spacing: 6) {
-                        SectionHeaderLabel(title: "Details")
-                        MetadataRow(label: "Country", value: artist.country)
-                    }
-
-                    // Notes
-                    VStack(alignment: .leading, spacing: 6) {
-                        SectionHeaderLabel(title: "Notes")
-                        Text(artist.notes ?? "—")
-                            .font(.sans(14))
-                            .foregroundStyle(artist.notes == nil ? Theme.tertiaryText : Theme.secondaryText)
-                    }
-
-                    // Members (relevant for ensembles/bands)
-                    if artist.type == .ensemble {
-                        VStack(alignment: .leading, spacing: 6) {
-                            SectionHeaderLabel(title: "Members")
-                            if artist.members.isEmpty {
-                                Text("—")
-                                    .font(.sans(14))
-                                    .foregroundStyle(Theme.tertiaryText)
-                            } else {
-                                ForEach(artist.members, id: \.self) { member in
-                                    Label(member, systemImage: "person.fill")
-                                        .font(.sans(14))
-                                        .foregroundStyle(Theme.primaryText)
-                                }
-                            }
-                        }
-                    }
-                }
+                header
+                worksSection
+                infoSection
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
         }
-        .background(Theme.background.ignoresSafeArea())
-        .navigationTitle("")
+        .artworkWash(url: washWork?.artworkURL, key: liveArtist.name)
+        .navigationTitle(liveArtist.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                if isEditing {
-                    Button("Cancel") { isEditing = false }
-                        .disabled(isSaving)
-                    if isSaving {
-                        ProgressView()
-                    } else {
-                        Button("Save") { save() }
-                            .fontWeight(.semibold)
-                            .disabled(dName.trimmed.isEmpty)
+                Button { showingNewWork = true } label: {
+                    Label("Add Work", systemImage: "plus")
+                }
+                Button("Edit") { showingEdit = true }
+            }
+        }
+        .sheet(isPresented: $showingNewWork) { NewWorkView(artist: liveArtist) }
+        .sheet(isPresented: $showingEdit) { ArtistEditSheet(artist: liveArtist) }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        let wide = sizeClass == .regular
+        let avatar = HueAvatar(
+            hue: Theme.stableHue(for: liveArtist.name),
+            initials: String(liveArtist.name.prefix(1)).uppercased(),
+            size: wide ? 120 : 96
+        )
+        let info = VStack(alignment: wide ? .leading : .center, spacing: 6) {
+            Text(liveArtist.name)
+                .font(.serif(28, .bold))
+                .foregroundStyle(Theme.primaryText)
+                .multilineTextAlignment(wide ? .leading : .center)
+            Text(subtitle)
+                .font(.sans(13))
+                .foregroundStyle(Theme.secondaryText)
+            if let statsLine {
+                Text(statsLine)
+                    .font(.sans(13))
+                    .foregroundStyle(Theme.tertiaryText)
+            }
+        }
+        return Group {
+            if wide {
+                HStack(spacing: 24) { avatar; info; Spacer(minLength: 0) }
+            } else {
+                VStack(spacing: 14) { avatar; info }.frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    // MARK: Works
+
+    @ViewBuilder
+    private var worksSection: some View {
+        if sortedWorks.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeaderLabel(title: "Works")
+                Text(liveWorks.isEmpty ? "No works yet." : "Everything is hidden by the current filters.")
+                    .font(.sans(14))
+                    .foregroundStyle(Theme.secondaryText)
+                if liveWorks.isEmpty {
+                    Button { showingNewWork = true } label: {
+                        Label("Add a work", systemImage: "plus")
+                            .font(.sans(14, .medium))
+                            .foregroundStyle(Theme.accent)
                     }
-                } else {
-                    Button {
-                        showingNewWork = true
-                    } label: {
-                        Image(systemName: "plus")
+                    .buttonStyle(.plain)
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    SectionHeaderLabel(title: "Works", count: filteredWorks.count)
+                    Spacer()
+                    groupingMenu
+                }
+
+                if availableTypes.count > 1 {
+                    typeFilterChips
+                }
+
+                ForEach(groups) { group in
+                    VStack(alignment: .leading, spacing: 10) {
+                        WorkGroupHeader(title: group.title, hue: group.hue)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 220), spacing: 16)], spacing: 20) {
+                            ForEach(group.works) { work in
+                                NavigationLink { WorkDetailView(work: work) } label: { WorkTile(work: work) }
+                                    .buttonStyle(.plain)
+                            }
+                        }
                     }
-                    Button("Edit") { beginEdit() }
-                        .tint(Theme.accent)
                 }
             }
         }
-        .sheet(isPresented: $showingNewWork) {
-            NewWorkView(artist: artist)
-        }
     }
-
-    // MARK: - Inline editing
-
-    private var editContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                EditPickerField(label: "Type", options: ArtistType.allCases, selection: $dType) {
-                    $0.rawValue.capitalized
-                }
-                EditField(label: "Country", text: $dCountry)
-            }
-
-            // Members are relevant for ensembles/bands.
-            if dType == .ensemble {
-                EditStringList(label: "Members", addLabel: "Add Member", placeholder: "Member name", items: $dMembers)
-            }
-
-            EditField(label: "Notes", text: $dNotes, multiline: true)
-
-            if let editError {
-                Text(editError)
-                    .font(.sans(12))
-                    .foregroundStyle(.red)
-            }
-        }
-    }
-
-    private func beginEdit() {
-        dName = artist.name
-        dType = artist.type
-        dCountry = artist.country ?? ""
-        dMembers = artist.members
-        dNotes = artist.notes ?? ""
-        editError = nil
-        isEditing = true
-    }
-
-    private func save() {
-        isSaving = true
-        editError = nil
-        Task {
-            do {
-                var updated = artist
-                updated.name = dName.trimmed
-                updated.type = dType
-                updated.country = dCountry.trimmedOrNil
-                updated.members = dMembers.map(\.trimmed).filter { !$0.isEmpty }
-                updated.notes = dNotes.trimmedOrNil
-                try await dataProvider.saveArtist(updated)
-                isEditing = false
-            } catch {
-                editError = error.localizedDescription
-            }
-            isSaving = false
-        }
-    }
-
-    // MARK: Grouping menu & filter pills
 
     private var groupingMenu: some View {
         Menu {
-            ForEach(ArtistGrouping.allCases) { option in
-                Button {
-                    grouping = option
-                } label: {
-                    if grouping == option {
-                        Label(option.rawValue, systemImage: "checkmark")
-                    } else {
-                        Text(option.rawValue)
-                    }
-                }
+            Picker("Group by", selection: $grouping) {
+                ForEach(ArtistGrouping.allCases) { Text($0.rawValue).tag($0) }
             }
         } label: {
-            HStack(spacing: 4) {
-                Text(grouping.rawValue)
-                    .font(.sans(12, .medium))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-            }
-            .foregroundStyle(Theme.secondaryText)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Theme.cardFill, in: Capsule())
+            Label("By \(grouping.rawValue.lowercased())", systemImage: "rectangle.3.group")
+                .font(.sans(13, .medium))
+                .foregroundStyle(Theme.accent)
         }
     }
 
-    private var typeFilterPills: some View {
+    private var typeFilterChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                filterPill(title: "All", isActive: typeFilter == nil) { typeFilter = nil }
+                LibraryChip(title: "All", isSelected: typeFilter == nil) { typeFilter = nil }
                 ForEach(availableTypes, id: \.self) { type in
-                    filterPill(title: type.rawValue.capitalized, isActive: typeFilter == type) {
+                    LibraryChip(title: type.rawValue.capitalized, isSelected: typeFilter == type) {
                         typeFilter = (typeFilter == type) ? nil : type
                     }
                 }
@@ -354,16 +269,140 @@ struct ArtistDetailView: View {
         }
     }
 
-    private func filterPill(title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.sans(12, .medium))
-                .foregroundStyle(isActive ? Theme.accentOn : Theme.secondaryText)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(isActive ? Theme.accent : Theme.cardFill, in: Capsule())
+    // MARK: Info
+
+    /// Only what is filled in; gaps are filled from the edit sheet instead of shown as blanks.
+    @ViewBuilder
+    private var infoSection: some View {
+        let artist = liveArtist
+        let country = artist.country?.trimmedOrNil
+        let notes = artist.notes?.trimmedOrNil
+        let members = artist.type == .ensemble ? artist.members : []
+
+        if country == nil && notes == nil && members.isEmpty {
+            Button { showingEdit = true } label: {
+                Label("Add details", systemImage: "square.and.pencil")
+                    .font(.sans(14, .medium))
+                    .foregroundStyle(Theme.accent)
+            }
+            .buttonStyle(.plain)
+        } else {
+            VStack(alignment: .leading, spacing: 18) {
+                SectionHeaderLabel(title: "About")
+                if let country { MetadataRow(label: "Country", value: country) }
+                if !members.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Members")
+                            .font(.mono(11, .medium))
+                            .foregroundStyle(Theme.secondaryText)
+                        ForEach(members, id: \.self) { member in
+                            Label(member, systemImage: "person.fill")
+                                .font(.sans(15))
+                                .foregroundStyle(Theme.primaryText)
+                        }
+                    }
+                }
+                if let notes { MetadataRow(label: "Notes", value: notes) }
+            }
         }
-        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Edit sheet
+
+/// Edits an artist in a standard form; members only apply to ensembles.
+struct ArtistEditSheet: View {
+    let artist: Artist
+    @Environment(DataProvider.self) private var dataProvider
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+    @State private var name: String
+    @State private var type: ArtistType
+    @State private var country: String
+    @State private var members: [String]
+    @State private var notes: String
+
+    init(artist: Artist) {
+        self.artist = artist
+        _name = State(initialValue: artist.name)
+        _type = State(initialValue: artist.type)
+        _country = State(initialValue: artist.country ?? "")
+        _members = State(initialValue: artist.members)
+        _notes = State(initialValue: artist.notes ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                SwiftUI.Section("General") {
+                    TextField("Name", text: $name)
+                    Picker("Type", selection: $type) {
+                        ForEach(ArtistType.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    }
+                    TextField("Country", text: $country)
+                }
+
+                if type == .ensemble {
+                    SwiftUI.Section("Members") {
+                        ForEach(members.indices, id: \.self) { index in
+                            TextField("Member name", text: $members[index])
+                        }
+                        .onDelete { members.remove(atOffsets: $0) }
+                        Button("Add Member") { members.append("") }
+                    }
+                }
+
+                SwiftUI.Section("Notes") {
+                    TextField("Notes", text: $notes, axis: .vertical)
+                        .lineLimit(3...8)
+                }
+
+                if let errorMessage {
+                    SwiftUI.Section { Text(errorMessage).foregroundStyle(.red) }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle("Edit Artist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if isSaving {
+                        ProgressView()
+                    } else {
+                        Button("Save") { save() }
+                            .fontWeight(.semibold)
+                            .disabled(name.trimmed.isEmpty)
+                    }
+                }
+            }
+            .interactiveDismissDisabled(isSaving)
+        }
+    }
+
+    private func save() {
+        isSaving = true
+        errorMessage = nil
+        Task {
+            do {
+                var updated = artist
+                updated.name = name.trimmed
+                updated.type = type
+                updated.country = country.trimmedOrNil
+                updated.members = members.map(\.trimmed).filter { !$0.isEmpty }
+                updated.notes = notes.trimmedOrNil
+                try await dataProvider.saveArtist(updated)
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            isSaving = false
+        }
     }
 }
 
@@ -381,63 +420,17 @@ private struct WorkGroupHeader: View {
                     .frame(width: 10, height: 10)
             }
             Text(title)
-                .font(.mono(10, .semibold))
+                .font(.mono(11, .semibold))
                 .foregroundStyle(Theme.secondaryText)
         }
         .padding(.top, 4)
     }
 }
 
-// MARK: - Artist Work Row (with release date)
-
-struct ArtistWorkRow: View {
-    let work: Work
-
-    private static let yearFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy"
-        return f
-    }()
-
-    private var subtitle: String {
-        var parts = [work.workType.rawValue.capitalized]
-        if let date = work.releaseDate {
-            parts.append(Self.yearFormatter.string(from: date))
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    var body: some View {
-        HStack(spacing: 12) {
-            HueArtwork(
-                hue: Theme.stableHue(for: work.title),
-                size: 44,
-                cornerRadius: 8,
-                imageURL: work.artworkURL
-            )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(work.title)
-                    .font(.serif(15, .bold))
-                    .foregroundStyle(Theme.primaryText)
-                    .lineLimit(1)
-
-                Text(subtitle)
-                    .font(.sans(11))
-                    .foregroundStyle(Theme.secondaryText)
-            }
-
-            Spacer()
-        }
-        .padding(.vertical, 6)
-        .contentShape(Rectangle())
-    }
-}
-
 // MARK: - Section header label ("Works · N")
 
-/// The small serif section label used across detail screens, with an optional
-/// monospaced count (e.g. "Works · 2", "Movements · 4").
+/// The section title used across detail screens, with an optional monospaced count
+/// (e.g. "Works · 2", "Movements · 4").
 struct SectionHeaderLabel: View {
     let title: String
     var count: Int? = nil
@@ -445,13 +438,14 @@ struct SectionHeaderLabel: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.serif(16, .bold))
+                .font(.serif(20, .bold))
                 .foregroundStyle(Theme.primaryText)
+                .accessibilityAddTraits(.isHeader)
             if let count {
                 Text("·")
                     .foregroundStyle(Theme.tertiaryText)
                 Text("\(count)")
-                    .font(.mono(12))
+                    .font(.mono(13))
                     .foregroundStyle(Theme.tertiaryText)
             }
         }

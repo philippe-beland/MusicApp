@@ -204,6 +204,16 @@ func updatePiece(id: UUID, update: PieceUpdate) async throws {
         .eq("id", value: id)
         .execute()
 }
+/// Applies the same update to every piece of a work.
+func updatePieces(workId: UUID, update: PieceUpdate) async throws {
+    try await supabase
+        .schema("music")
+        .from("piece")
+        .update(update)
+        .eq("work_id", value: workId)
+        .execute()
+}
+
 func insertSection(_ section: SectionInsert) async throws {
     try await supabase
         .schema("music")

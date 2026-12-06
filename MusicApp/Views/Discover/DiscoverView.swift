@@ -3,9 +3,10 @@ import UIKit
 
 // MARK: - Discover Root
 
+/// The soundtrack watch-list: pick what to listen to next and record how each album landed.
 struct DiscoverView: View {
     @Environment(DiscoverProvider.self) private var discover
-    @Binding var section: AppSection
+    @Environment(DataProvider.self) private var dataProvider
 
     /// Appreciation is how the user tracks whether they've listened to an album:
     /// no appreciation = still "to listen", any value = listened (that opinion).
@@ -15,199 +16,167 @@ struct DiscoverView: View {
     }
 
     @State private var searchText = ""
-    @State private var selectedGenre: SoundtrackGenre?
-    @State private var selectedAppreciation: AppreciationFilter?
+    /// A genre tab. Unclassified only appears when some album has no recognised genre.
+    private enum GenreTab: Hashable {
+        case genre(SoundtrackGenre)
+        case unclassified
+
+        var title: String {
+            switch self {
+            case .genre(let genre): genre.displayName
+            case .unclassified: "Unclassified"
+            }
+        }
+        var storageKey: String {
+            switch self {
+            case .genre(let genre): genre.rawValue
+            case .unclassified: "-"
+            }
+        }
+    }
+
+    /// The genre tab is remembered between launches; the status filter always starts on "To listen".
+    @AppStorage("discover.genre") private var genreRaw = ""
+    @State private var selectedStatus: AppreciationFilter = .unlistened
+
+    private var tabs: [GenreTab] {
+        SoundtrackGenre.allCases.map(GenreTab.genre)
+            + (discover.albums.contains { $0.genre == nil } ? [GenreTab.unclassified] : [])
+    }
+
+    /// Falls back to the first genre when nothing valid is stored.
+    private var selectedTab: GenreTab {
+        get { tabs.first { $0.storageKey == genreRaw } ?? tabs[0] }
+        nonmutating set { genreRaw = newValue.storageKey }
+    }
     @State private var showingNewAlbum = false
 
-    private var isSearching: Bool { !searchText.isEmpty }
+    private var isSearching: Bool { !searchText.trimmed.isEmpty }
 
     private var shownAlbums: [Album] {
-        var base = discover.albums
-        if let selectedGenre {
-            base = base.filter { $0.genre == selectedGenre }
+        let tab = selectedTab
+        var base = discover.albums.filter { album in
+            switch tab {
+            case .genre(let genre): album.genre == genre
+            case .unclassified: album.genre == nil
+            }
         }
-        if let selectedAppreciation {
-            base = base.filter { album in
-                switch selectedAppreciation {
-                case .unlistened: album.appreciation == nil
-                case .value(let value): album.appreciation == value
-                }
+        base = base.filter { album in
+            switch selectedStatus {
+            case .unlistened: album.appreciation == nil
+            case .value(let value): album.appreciation == value
             }
         }
         guard isSearching else { return base }
-        let query = searchText.lowercased()
         return base.filter {
-            $0.title.lowercased().contains(query) ||
-            ($0.artist?.lowercased().contains(query) ?? false) ||
-            ($0.director?.lowercased().contains(query) ?? false) ||
-            ($0.author?.lowercased().contains(query) ?? false) ||
-            ($0.genre?.displayName.lowercased().contains(query) ?? false)
+            $0.title.localizedStandardContains(searchText) ||
+            ($0.artist?.localizedStandardContains(searchText) ?? false) ||
+            ($0.director?.localizedStandardContains(searchText) ?? false) ||
+            ($0.author?.localizedStandardContains(searchText) ?? false) ||
+            ($0.genre?.displayName.localizedStandardContains(searchText) ?? false)
         }
     }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    header
-                    LibrarySearchField(text: $searchText)
-                    genreSwitcher
-                    appreciationSwitcher
-
-                    if !discover.isLoading {
-                        resultCount
-                    }
-
-                    if discover.isLoading {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 40)
-                    } else if shownAlbums.isEmpty {
-                        emptyState
-                    } else {
-                        albumList
+            content
+                .safeAreaInset(edge: .top, spacing: 0) { genreTabs }
+                .background(Theme.background.ignoresSafeArea())
+                .navigationTitle("Discover")
+                .searchable(text: $searchText, prompt: "Search albums")
+                .toolbar {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        statusMenu
+                        archiveButton
+                        Button { showingNewAlbum = true } label: {
+                            Label("Add Album", systemImage: "plus")
+                        }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
-            }
-            .background(Theme.background.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .sheet(isPresented: $showingNewAlbum) {
-                AlbumEditView(mode: .create)
-            }
-            // Reload the section's albums each time Discover is opened.
-            .task { await discover.loadAll() }
-        }
-    }
-
-    // MARK: Switchers
-
-    private var genreSwitcher: some View {
-        switcherSection("Genre") {
-            filterChip(title: "All", tint: nil, isSelected: selectedGenre == nil) {
-                selectedGenre = nil
-            }
-            ForEach(SoundtrackGenre.allCases) { genre in
-                filterChip(title: genre.displayName, tint: nil, isSelected: selectedGenre == genre) {
-                    selectedGenre = (selectedGenre == genre) ? nil : genre
+                .sheet(isPresented: $showingNewAlbum) {
+                    AlbumEditView(mode: .create)
                 }
-            }
+                // Reload the section's albums each time Discover is opened.
+                .task { await discover.loadAll() }
         }
     }
 
-    private var appreciationSwitcher: some View {
-        switcherSection("Appreciation") {
-            filterChip(title: "All", tint: nil, isSelected: selectedAppreciation == nil) {
-                selectedAppreciation = nil
-            }
-            filterChip(title: "To listen", tint: Theme.secondaryText, isSelected: selectedAppreciation == .unlistened) {
-                selectedAppreciation = (selectedAppreciation == .unlistened) ? nil : .unlistened
-            }
-            ForEach(SoundtrackAppreciation.allCases) { appreciation in
-                let filter = AppreciationFilter.value(appreciation)
-                filterChip(title: appreciation.displayName, tint: appreciation.color, isSelected: selectedAppreciation == filter) {
-                    selectedAppreciation = (selectedAppreciation == filter) ? nil : filter
-                }
-            }
-        }
-    }
-
-    /// A labeled, edge-bleeding horizontal row of filter chips.
     @ViewBuilder
-    private func switcherSection<Content: View>(_ label: String, @ViewBuilder chips: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(label.uppercased())
-                .font(.mono(10, .medium))
-                .foregroundStyle(Theme.secondaryText)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) { chips() }
-                    .padding(.horizontal, 20)
-            }
-            .padding(.horizontal, -20)   // bleed to screen edges
-        }
-    }
-
-    /// A single filter chip. `tint` colors an optional leading dot and, when
-    /// selected, fills the chip (used for appreciation values); `nil` tint uses
-    /// the plain accent style (genre / "All").
-    private func filterChip(title: String, tint: Color?, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        let fill: Color = isSelected ? (tint ?? Theme.accent) : Theme.cardFill
-        let textColor: Color = isSelected ? Theme.accentOn : Theme.secondaryText
-        return Button {
-            withAnimation(.easeInOut(duration: 0.15)) { action() }
-        } label: {
-            HStack(spacing: 6) {
-                if let tint, !isSelected {
-                    Circle().fill(tint).frame(width: 8, height: 8)
-                }
-                Text(title)
-                    .font(.sans(13, .semibold))
-                    .foregroundStyle(textColor)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(fill, in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: Result count
-
-    /// Number of albums matching the current search and filters.
-    private var resultCount: some View {
-        Text("\(shownAlbums.count) \(shownAlbums.count == 1 ? "ALBUM" : "ALBUMS")")
-            .font(.mono(10, .medium))
-            .foregroundStyle(Theme.secondaryText)
-            .contentTransition(.numericText())
-            .animation(.easeInOut(duration: 0.15), value: shownAlbums.count)
-    }
-
-    // MARK: Header
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("Discover")
-                .font(.serif(30, .bold))
-                .foregroundStyle(Theme.primaryText)
-
-            Spacer()
-
-            HStack(spacing: 18) {
-                SectionSwitchButton(selection: $section)
-
-                Button {
-                    discover.showArchived.toggle()
-                    Task { await discover.loadAll() }
-                } label: {
-                    Image(systemName: discover.showArchived ? "archivebox.fill" : "archivebox")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(discover.showArchived ? Theme.accent : Theme.secondaryText)
-                }
-
-                Button {
-                    showingNewAlbum = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 20, weight: .medium))
+    private var content: some View {
+        if discover.isLoading {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if shownAlbums.isEmpty {
+            emptyState
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(countLine)
+                        .font(.sans(13))
                         .foregroundStyle(Theme.secondaryText)
+                        .contentTransition(.numericText())
+                        .animation(.easeInOut(duration: 0.15), value: shownAlbums.count)
+
+                    LazyVStack(spacing: 10) {
+                        ForEach(shownAlbums) { album in
+                            AlbumListRow(
+                                album: album,
+                                onSetAppreciation: { setAppreciation($0, for: album) },
+                                onCopy: { copyTitleArtist(for: album) }
+                            )
+                        }
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
         }
     }
 
-    // MARK: List
+    // MARK: Filters
 
-    private var albumList: some View {
-        LazyVStack(spacing: 10) {
-            ForEach(shownAlbums) { album in
-                AlbumListRow(
-                    album: album,
-                    onSetAppreciation: { setAppreciation($0, for: album) },
-                    onCopy: { copyTitleArtist(for: album) }
-                )
+    /// "12 albums · To listen"
+    private var countLine: String {
+        "\(shownAlbums.count) \(shownAlbums.count == 1 ? "album" : "albums") · \(statusTitle)"
+    }
+
+    private var statusTitle: String {
+        switch selectedStatus {
+        case .unlistened: "To listen"
+        case .value(let value): value.displayName
+        }
+    }
+
+    /// Pinned genre tabs: the genre is the first decision when looking for something to hear.
+    private var genreTabs: some View {
+        TabStrip(
+            items: tabs.map { ($0, $0.title) },
+            selection: Binding(get: { selectedTab }, set: { selectedTab = $0 })
+        )
+    }
+
+    /// Which albums to show by status. "To listen" is the default; anything else is a deliberate filter.
+    private var statusMenu: some View {
+        Menu {
+            Picker("Status", selection: $selectedStatus) {
+                Text("To listen").tag(AppreciationFilter.unlistened)
+                ForEach(SoundtrackAppreciation.allCases) { value in
+                    Text(value.displayName).tag(AppreciationFilter.value(value))
+                }
             }
+        } label: {
+            Label("Status", systemImage: selectedStatus == .unlistened
+                  ? "line.3.horizontal.decrease.circle"
+                  : "line.3.horizontal.decrease.circle.fill")
+        }
+    }
+
+    private var archiveButton: some View {
+        Button {
+            discover.showArchived.toggle()
+            Task { await discover.loadAll() }
+        } label: {
+            Label(discover.showArchived ? "Hide archived" : "Show archived",
+                  systemImage: discover.showArchived ? "archivebox.fill" : "archivebox")
         }
     }
 
@@ -218,7 +187,13 @@ struct DiscoverView: View {
         guard album.appreciation != value else { return }
         var updated = album
         updated.appreciation = value
-        Task { try? await discover.saveAlbum(updated) }
+        Task {
+            do {
+                try await discover.saveAlbum(updated)
+            } catch {
+                dataProvider.report(error, while: "update the album")
+            }
+        }
     }
 
     /// Copies "Title Artist" to the clipboard to paste into Qobuz (which has no
@@ -257,7 +232,14 @@ struct DiscoverView: View {
     private var emptyState: some View {
         if isSearching {
             ContentUnavailableView.search(text: searchText)
-                .padding(.top, 40)
+        } else if !discover.albums.isEmpty {
+            ContentUnavailableView(
+                selectedStatus == .unlistened ? "Nothing left to listen to" : "Nothing here",
+                systemImage: selectedStatus == .unlistened ? "checkmark.circle" : "line.3.horizontal.decrease.circle",
+                description: Text(selectedStatus == .unlistened
+                                  ? "Every \(selectedTab.title) album has been listened to."
+                                  : "No \(selectedTab.title) album is marked \(statusTitle). Pick another status in the filter menu.")
+            )
         } else {
             ContentUnavailableView {
                 Label("No Albums", systemImage: "film.stack")
@@ -266,7 +248,6 @@ struct DiscoverView: View {
             } actions: {
                 Button("Add Album") { showingNewAlbum = true }
             }
-            .padding(.top, 40)
         }
     }
 }
