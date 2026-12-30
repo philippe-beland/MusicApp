@@ -9,7 +9,7 @@ extension WorkType {
     /// Opus number and premiere date/location (classical forms).
     var showsClassicalFields: Bool {
         switch self {
-        case .symphony, .suite, .opera, .other: true
+        case .multiMovement, .singleMovement, .opera, .other: true
         case .album, .soundtrack: false
         }
     }
@@ -18,7 +18,7 @@ extension WorkType {
     var showsFilmFields: Bool {
         switch self {
         case .soundtrack, .other: true
-        case .album, .symphony, .suite, .opera: false
+        case .album, .multiMovement, .singleMovement, .opera: false
         }
     }
 
@@ -26,7 +26,15 @@ extension WorkType {
     var showsRecordingFields: Bool {
         switch self {
         case .album, .soundtrack, .other: true
-        case .symphony, .suite, .opera: false
+        case .multiMovement, .singleMovement, .opera: false
+        }
+    }
+
+    /// Classical works name their pieces movements; releases name them tracks.
+    var pieceNoun: String {
+        switch self {
+        case .multiMovement, .singleMovement, .opera: "Movement"
+        case .album, .soundtrack, .other: "Track"
         }
     }
 }
@@ -38,19 +46,38 @@ struct WorkDetailView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showingNewPiece = false
     @State private var showingEdit = false
+    @State private var deletion: DeletionTarget?
+    @State private var selectedEditionId: UUID?
+    @Environment(\.dismiss) private var dismiss
 
     /// Live copy from the data provider, so edits show up while this screen is open.
     private var liveWork: Work {
         dataProvider.works.first(where: { $0.id == work.id }) ?? work
     }
 
+    /// The edition being shown: the picked one, else the work's first.
+    private var currentEdition: WorkEdition? {
+        liveWork.editions.first { $0.id == selectedEditionId } ?? liveWork.editions.first
+    }
+
+    /// Pieces of the shown edition, in work order.
+    private var editionPieces: [Piece] {
+        currentEdition.map { liveWork.pieces(in: $0.id) } ?? liveWork.pieces
+    }
+
     private var displayedPieces: [Piece] {
-        guard dataProvider.isFiltering else { return liveWork.pieces }
-        return liveWork.pieces.filter { dataProvider.piecePassesFilters($0) }
+        guard dataProvider.isFiltering else { return editionPieces }
+        return editionPieces.filter { dataProvider.piecePassesFilters($0) }
+    }
+
+    /// Cover edits go to the shown edition when the work has several, else to the work itself.
+    private var coverTarget: ArtworkTarget {
+        if liveWork.editions.count > 1, let edition = currentEdition { .edition(edition, in: liveWork) }
+        else { .work(liveWork) }
     }
 
     private var pieceLabel: String {
-        liveWork.workType == .symphony ? "Movements" : "Tracks"
+        liveWork.workType.pieceNoun + "s"
     }
 
     private func hasAudio(_ piece: Piece) -> Bool {
@@ -62,9 +89,20 @@ struct WorkDetailView: View {
     }
 
     var body: some View {
+        // A single-movement work is its one piece: skip the work page and show the piece.
+        if liveWork.workType == .singleMovement, liveWork.editions.count == 1,
+           liveWork.pieces.count == 1, let only = liveWork.pieces.first {
+            PieceDetailView(piece: only, work: liveWork)
+        } else {
+            workBody
+        }
+    }
+
+    private var workBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 header
+                editionPicker
                 tracks
                 if liveWork.artists.count > 1 || liveWork.artists.first.map({ $0.role != .composer }) == true {
                     WorkArtistsSection(artists: liveWork.artists)
@@ -75,18 +113,28 @@ struct WorkDetailView: View {
             .padding(.top, 8)
             .padding(.bottom, 32)
         }
-        .artworkWash(url: liveWork.artworkURL, key: liveWork.title)
+        .artworkWash(url: liveWork.artworkURL(for: currentEdition), key: liveWork.title)
         .navigationTitle(liveWork.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { showingNewPiece = true } label: {
-                    Label("Add \(liveWork.workType == .symphony ? "Movement" : "Track")", systemImage: "plus")
+                    Label("Add \(liveWork.workType.pieceNoun)", systemImage: "plus")
                 }
                 Button("Edit") { showingEdit = true }
+                Menu {
+                    Button(role: .destructive) { deletion = .work(liveWork) } label: {
+                        Label("Delete Work", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
             }
         }
-        .sheet(isPresented: $showingNewPiece) { NewPieceView(work: liveWork) }
+        .confirmDeletion($deletion) { dismiss() }
+        .sheet(isPresented: $showingNewPiece) {
+            if let edition = currentEdition { NewPieceView(work: liveWork, editionId: edition.id) }
+        }
         .sheet(isPresented: $showingEdit) { WorkEditSheet(work: liveWork) }
     }
 
@@ -97,13 +145,13 @@ struct WorkDetailView: View {
         return Group {
             if wide {
                 HStack(alignment: .bottom, spacing: 28) {
-                    WorkCover(work: liveWork).frame(width: 240)
+                    WorkCover(work: liveWork, edition: currentEdition).frame(width: 240).artworkEditing(coverTarget, badge: true)
                     headerInfo(alignment: .leading)
                     Spacer(minLength: 0)
                 }
             } else {
                 VStack(spacing: 18) {
-                    WorkCover(work: liveWork).frame(maxWidth: 260)
+                    WorkCover(work: liveWork, edition: currentEdition).frame(maxWidth: 260).artworkEditing(coverTarget, badge: true)
                     headerInfo(alignment: .center)
                 }
                 .frame(maxWidth: .infinity)
@@ -135,6 +183,17 @@ struct WorkDetailView: View {
                 .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(textAlignment)
 
+            if let universe = dataProvider.universe(id: liveWork.universeId) {
+                NavigationLink {
+                    UniverseDetailView(universe: universe)
+                } label: {
+                    Label(universe.name, systemImage: "film.stack")
+                        .font(.sans(13, .medium))
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+            }
+
             progressSummary
                 .padding(.top, 6)
 
@@ -145,16 +204,16 @@ struct WorkDetailView: View {
 
     /// "Album · Rock · 1986 · 8 tracks · 47 min"
     private var metaLine: String {
-        var parts = [liveWork.workType.rawValue.capitalized]
+        var parts = [liveWork.form?.displayName ?? liveWork.workType.displayName]
         if liveWork.genre != .other { parts.append(liveWork.genre.displayName) }
-        if let date = liveWork.releaseDate {
+        if let date = currentEdition?.releaseDate ?? liveWork.releaseDate {
             parts.append(String(Calendar.current.component(.year, from: date)))
         }
-        let count = liveWork.pieces.count
+        let count = editionPieces.count
         if count > 0 {
             parts.append("\(count) \(count == 1 ? "track" : "tracks")")
         }
-        let totalMS = liveWork.pieces.compactMap(\.durationMS).reduce(0, +)
+        let totalMS = editionPieces.compactMap(\.durationMS).reduce(0, +)
         if totalMS >= 60_000 { parts.append("\(totalMS / 60_000) min") }
         return parts.joined(separator: " · ")
     }
@@ -162,7 +221,7 @@ struct WorkDetailView: View {
     /// How far through the work the study statuses are.
     @ViewBuilder
     private var progressSummary: some View {
-        let pieces = liveWork.pieces
+        let pieces = editionPieces
         if !pieces.isEmpty {
             let listened = pieces.filter(\.listened).count
             let analyzed = pieces.filter(\.analyzed).count
@@ -200,6 +259,31 @@ struct WorkDetailView: View {
         .buttonStyle(.plain)
         .disabled(!active && playable == nil)
         .opacity(!active && playable == nil ? 0.4 : 1)
+    }
+
+    // MARK: Editions
+
+    /// Switches between the work's editions; hidden while there is only one.
+    @ViewBuilder
+    private var editionPicker: some View {
+        let editions = liveWork.editions
+        if editions.count > 1 {
+            let selection = Binding<UUID?>(
+                get: { currentEdition?.id },
+                set: { selectedEditionId = $0 }
+            )
+            if editions.count <= 3 {
+                Picker("Edition", selection: selection) {
+                    ForEach(editions) { Text($0.displayTitle).tag(UUID?.some($0.id)) }
+                }
+                .pickerStyle(.segmented)
+            } else {
+                Picker("Edition", selection: selection) {
+                    ForEach(editions) { Text($0.displayTitle).tag(UUID?.some($0.id)) }
+                }
+                .pickerStyle(.menu)
+            }
+        }
     }
 
     // MARK: Tracks
@@ -248,14 +332,16 @@ struct WorkDetailView: View {
     private var detailRows: [(label: String, value: String)] {
         let w = liveWork
         let dateStyle = Date.FormatStyle(date: .abbreviated, time: .omitted)
+        let edition = currentEdition
         let candidates: [(String, String?)] = [
-            ("Release date", w.releaseDate?.formatted(dateStyle)),
+            ("Release date", (edition?.releaseDate ?? w.releaseDate)?.formatted(dateStyle)),
+            ("Release catalogue no.", edition?.catalogNumber),
             ("Country", w.country),
             ("Opus", w.opus),
             ("Catalogue", w.catalogueNumber),
             ("Premiere", w.premiereDate?.formatted(dateStyle)),
             ("Premiere location", w.premiereLocation),
-            ("Label", w.label),
+            ("Label", edition?.recordLabel ?? w.label),
             ("Producer", w.producer),
             ("Studio", w.recordingStudio),
             ("Film", w.filmTitle),
@@ -340,7 +426,7 @@ struct TrackRow: View {
 
                     Spacer(minLength: 8)
 
-                    ProgressDots(piece: piece)
+                    ProgressDots(piece: piece, workType: work.workType)
 
                     if let ms = piece.durationMS {
                         Text(formatDuration(ms))
@@ -383,6 +469,7 @@ struct WorkEditSheet: View {
     @State private var errorMessage: String?
     @State private var title: String
     @State private var type: WorkType
+    @State private var form: WorkForm?
     @State private var country: String
     @State private var hasReleaseDate: Bool
     @State private var releaseDate: Date
@@ -396,6 +483,9 @@ struct WorkEditSheet: View {
     @State private var studio: String
     @State private var awards: [String]
     @State private var notes: String
+    @State private var universeId: UUID?
+    @State private var showingNewUniverse = false
+    @State private var newUniverseName = ""
 
     /// Genre lives on the pieces, so the work-level choice applies to all of them.
     private enum GenreChoice: Hashable {
@@ -416,6 +506,7 @@ struct WorkEditSheet: View {
         self.work = work
         _title = State(initialValue: work.title)
         _type = State(initialValue: work.workType)
+        _form = State(initialValue: work.form)
         _country = State(initialValue: work.country ?? "")
         _hasReleaseDate = State(initialValue: work.releaseDate != nil)
         _releaseDate = State(initialValue: work.releaseDate ?? Date())
@@ -429,6 +520,7 @@ struct WorkEditSheet: View {
         _studio = State(initialValue: work.recordingStudio ?? "")
         _awards = State(initialValue: work.awards)
         _notes = State(initialValue: work.notes ?? "")
+        _universeId = State(initialValue: work.universeId)
 
         // All pieces share one genre (or none) -> show it; they differ -> leave them as they are.
         let genreIds = Set(work.pieces.map(\.genreId))
@@ -449,7 +541,13 @@ struct WorkEditSheet: View {
                 SwiftUI.Section("General") {
                     TextField("Title", text: $title)
                     Picker("Type", selection: $type) {
-                        ForEach(WorkType.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                        ForEach(WorkType.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    }
+                    if type.showsClassicalFields {
+                        Picker("Form", selection: $form) {
+                            Text("None").tag(WorkForm?.none)
+                            ForEach(WorkForm.allCases, id: \.self) { Text($0.displayName).tag(WorkForm?.some($0)) }
+                        }
                     }
                     TextField("Country", text: $country)
                     Toggle("Release date", isOn: $hasReleaseDate)
@@ -485,6 +583,19 @@ struct WorkEditSheet: View {
                         TextField("Director", text: $director)
                     }
                 }
+                if type.supportsLeitmotifs || universeId != nil {
+                    SwiftUI.Section {
+                        Picker("Universe", selection: $universeId) {
+                            Text("None").tag(UUID?.none)
+                            ForEach(dataProvider.universes) { Text($0.name).tag(UUID?.some($0.id)) }
+                        }
+                        Button("New Universe…") { newUniverseName = ""; showingNewUniverse = true }
+                    } header: {
+                        Text("Universe")
+                    } footer: {
+                        Text("Pieces of this work can be tagged with the universe's leitmotifs.")
+                    }
+                }
                 if type.showsRecordingFields {
                     SwiftUI.Section("Recording") {
                         TextField("Label", text: $label)
@@ -492,6 +603,8 @@ struct WorkEditSheet: View {
                         TextField("Studio", text: $studio)
                     }
                 }
+
+                EditionsEditSection(workId: work.id)
 
                 SwiftUI.Section("Awards") {
                     ForEach(awards.indices, id: \.self) { index in
@@ -513,7 +626,18 @@ struct WorkEditSheet: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Edit Work")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
+            .alert("New Universe", isPresented: $showingNewUniverse) {
+                TextField("Name (e.g. Star Wars)", text: $newUniverseName)
+                Button("Create") {
+                    guard let name = newUniverseName.trimmedOrNil else { return }
+                    Task {
+                        do { universeId = try await dataProvider.createUniverse(name: name).id }
+                        catch { errorMessage = error.localizedDescription }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(isSaving)
@@ -540,6 +664,7 @@ struct WorkEditSheet: View {
                 var updated = work
                 updated.title = title.trimmed
                 updated.workType = type
+                updated.form = form
                 updated.country = country.trimmedOrNil
                 updated.releaseDate = hasReleaseDate ? releaseDate : nil
                 updated.opus = opus.trimmedOrNil
@@ -552,6 +677,7 @@ struct WorkEditSheet: View {
                 updated.recordingStudio = studio.trimmedOrNil
                 updated.awards = awards.map(\.trimmed).filter { !$0.isEmpty }
                 updated.notes = notes.trimmedOrNil
+                updated.universeId = universeId
                 try await dataProvider.saveWork(updated)
                 if genreChoice != initialGenreChoice, genreChoice != .unchanged {
                     try await dataProvider.setGenre(workId: work.id, genreId: genreChoice.genreId)
@@ -582,7 +708,8 @@ struct WorkArtistsSection: View {
                     } label: {
                         HStack(spacing: 12) {
                             HueAvatar(hue: Theme.stableHue(for: credit.artist.name),
-                                      initials: String(credit.artist.name.prefix(1)).uppercased(), size: 28)
+                                      initials: String(credit.artist.name.prefix(1)).uppercased(), size: 28,
+                                      imageURL: credit.artist.imageURL)
                             Text(credit.artist.name)
                                 .font(.sans(15))
                                 .foregroundStyle(Theme.primaryText)
@@ -627,6 +754,8 @@ struct NewPieceView: View {
     @Environment(\.dismiss) private var dismiss
 
     let work: Work
+    /// The edition the new piece is added to.
+    let editionId: UUID
     @State private var title = ""
     @State private var pieceNumber = ""
     @State private var isSaving = false
@@ -638,7 +767,7 @@ struct NewPieceView: View {
                 SwiftUI.Section(header: FormSectionHeader(title: "General")) {
                     TextField("Title", text: $title)
                     TextField("Track Number", text: $pieceNumber)
-                        .keyboardType(.numberPad)
+                        .inputKeyboard(.numberPad)
                 }
 
                 if let error = errorMessage {
@@ -649,7 +778,7 @@ struct NewPieceView: View {
             }
             .themedForm()
             .navigationTitle("New Piece")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -674,6 +803,7 @@ struct NewPieceView: View {
             do {
                 try await dataProvider.createPiece(
                     workId: work.id,
+                    editionId: editionId,
                     title: title.trimmed,
                     pieceNumber: Int(pieceNumber.trimmed)
                 )

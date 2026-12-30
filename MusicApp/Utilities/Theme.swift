@@ -53,7 +53,14 @@ extension Color {
 extension Color {
     /// A color that follows the system appearance: `light` in light mode, `dark` in dark mode.
     init(light: Color, dark: Color) {
+        // SwiftUI has no dynamic light/dark Color initializer, so go through the platform color.
+        #if canImport(UIKit)
         self.init(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light) })
+        #else
+        self.init(nsColor: NSColor(name: nil) {
+            $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(dark) : NSColor(light)
+        })
+        #endif
     }
 }
 
@@ -223,6 +230,8 @@ struct HueAvatar: View {
     var hue: Double
     var initials: String
     var size: CGFloat
+    /// A photo shown over the initials once it has loaded.
+    var imageURL: URL? = nil
 
     var body: some View {
         Circle()
@@ -231,6 +240,16 @@ struct HueAvatar: View {
                 Text(initials)
                     .font(.serif(size * 0.4, .bold))
                     .foregroundStyle(.white)
+            }
+            .overlay {
+                if let imageURL {
+                    AsyncImage(url: imageURL) { phase in
+                        if case .success(let image) = phase {
+                            image.resizable().aspectRatio(contentMode: .fill)
+                        }
+                    }
+                    .clipShape(Circle())
+                }
             }
             .frame(width: size, height: size)
     }
@@ -280,7 +299,7 @@ struct EditField: View {
     let label: String
     @Binding var text: String
     var placeholder: String = ""
-    var keyboard: UIKeyboardType = .default
+    var keyboard: KeyboardKind = .default
     var multiline = false
 
     var body: some View {
@@ -294,7 +313,7 @@ struct EditField: View {
                         .lineLimit(3...6)
                 } else {
                     TextField(placeholder.isEmpty ? label : placeholder, text: $text)
-                        .keyboardType(keyboard)
+                        .inputKeyboard(keyboard)
                 }
             }
             .font(.sans(14))

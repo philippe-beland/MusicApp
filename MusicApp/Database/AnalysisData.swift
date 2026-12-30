@@ -29,6 +29,9 @@ struct MusicalPatternRow: Codable, Sendable {
     let pattern_type: String?
     let description: String?
     let first_appearance_notes: String?
+    let universe_id: UUID?
+    let associated_with: String?
+    let canonical_key: String?
 }
 
 // MARK: - Row → Model Mapping
@@ -65,7 +68,10 @@ extension MusicalPatternRow {
             patternType: pattern_type.flatMap { PatternType(rawValue: $0) },
             description: description,
             firstAppearanceNotes: first_appearance_notes,
-            createdAt: nil
+            createdAt: nil,
+            universeId: universe_id,
+            associatedWith: associated_with,
+            canonicalKey: canonical_key
         )
     }
 }
@@ -208,6 +214,9 @@ struct MusicalPatternInsert: Codable, Sendable {
     var name: String
     var pattern_type: String?
     var description: String?
+    var universe_id: UUID? = nil
+    var associated_with: String? = nil
+    var canonical_key: String? = nil
 }
 
 // MARK: - Mutation Functions

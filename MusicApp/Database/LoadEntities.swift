@@ -70,15 +70,22 @@ func fetchWorksWithPieces() async throws -> [Work] {
     )
     // The genre tree resolves each piece's (possibly sub-)genre to its root category.
     async let genres: [GenreRow] = fetchAllRows("genre")
+    // Optional: the table comes from migration 019, so a missing one must not fail the load.
+    async let leitmotifs: [PieceLeitmotif]? = try? await fetchPieceLeitmotifs()
+    async let editions: [WorkEdition] = fetchAllRows("work_edition")
+    async let pieceLinks: [PieceLink] = fetchAllRows("piece_link")
 
     return assembleWorks(
         works: try await works,
+        editions: try await editions,
+        pieceLinks: try await pieceLinks,
         pieces: try await pieces,
         files: try await files,
         sections: try await sections,
         workArtists: try await workArtists,
         credits: try await credits,
-        genres: try await genres
+        genres: try await genres,
+        leitmotifs: await leitmotifs ?? []
     )
 }
 
@@ -92,6 +99,8 @@ func fetchWorksWithPieces() async throws -> [Work] {
 
 struct ArtistUpdate: Codable, Sendable {
     var name: String?
+    var given_name: String??
+    var family_name: String??
     var type: String?
     var country: String??
     var members: [String]?
@@ -101,6 +110,7 @@ struct ArtistUpdate: Codable, Sendable {
 struct WorkUpdate: Codable, Sendable {
     var title: String?
     var work_type: String?
+    var form: String??
     var country: String??
     var release_date: String??
     var opus: String??
@@ -108,6 +118,7 @@ struct WorkUpdate: Codable, Sendable {
     var premiere_location: String??
     var film_title: String??
     var director: String??
+    var universe_id: UUID??
     var awards: [String]?
     var label: String??
     var producer: String??
@@ -115,7 +126,19 @@ struct WorkUpdate: Codable, Sendable {
     var notes: String??
 }
 
+struct EditionUpdate: Codable, Sendable {
+    var edition_type: String?
+    var subtitle: String??
+    var sort_order: Int?
+    var release_date: String??
+    var record_label: String??
+    var catalog_number: String??
+    var notes: String??
+}
+
 struct PieceUpdate: Codable, Sendable {
+    /// Moves the piece to another edition of the same work.
+    var edition_id: UUID?
     var title: String?
     var piece_number: Int??
     var language: String??
@@ -138,7 +161,9 @@ struct PieceUpdate: Codable, Sendable {
     var score_read: Bool?
     var transcribed: Bool?
     var analyzed: Bool?
-    var played: Bool?
+    var played_bass: Bool?
+    var played_guitar: Bool?
+    var played_guitar_solo: Bool?
 }
 
 struct SectionInsert: Codable, Sendable {
@@ -154,6 +179,8 @@ struct SectionInsert: Codable, Sendable {
 
 struct ArtistInsert: Codable, Sendable {
     var name: String
+    var given_name: String? = nil
+    var family_name: String? = nil
     var type: String?
     var country: String?
 }
@@ -170,8 +197,22 @@ struct WorkArtistInsert: Codable, Sendable {
     var order_index: Int?
 }
 
+struct EditionInsert: Codable, Sendable {
+    var work_id: UUID
+    var edition_type: String
+    var subtitle: String?
+    var sort_order: Int
+}
+
+struct PieceLinkInsert: Codable, Sendable {
+    var piece_id: UUID
+    var related_piece_id: UUID
+    var note: String?
+}
+
 struct PieceInsert: Codable, Sendable {
     var work_id: UUID
+    var edition_id: UUID
     var title: String
     var piece_number: Int?
 }
@@ -231,6 +272,88 @@ func deleteSection(id: UUID) async throws {
         .execute()
 }
 
+/// Deleting a piece cascades to its files, sections, parts, credits and progress rows.
+func deletePieceRow(id: UUID) async throws {
+    try await supabase.schema("music").from("piece").delete().eq("id", value: id).execute()
+}
+
+/// A work can't be deleted while it has pieces (`piece.work_id` is ON DELETE RESTRICT), so they go first.
+func deletePieceRows(workId: UUID) async throws {
+    try await supabase.schema("music").from("piece").delete().eq("work_id", value: workId).execute()
+}
+
+/// Cascades to the work's `work_artist` links and parts.
+func deleteWorkRow(id: UUID) async throws {
+    try await supabase.schema("music").from("work").delete().eq("id", value: id).execute()
+}
+
+/// Cascades to `work_artist` links; credits keep their free-text name with the artist link cleared.
+func deleteArtistRow(id: UUID) async throws {
+    try await supabase.schema("music").from("artist").delete().eq("id", value: id).execute()
+}
+
+func deleteFileRow(id: UUID) async throws {
+    try await supabase
+        .schema("music")
+        .from("file")
+        .delete()
+        .eq("id", value: id)
+        .execute()
+}
+
+func setWorkArtworkURL(id: UUID, url: URL) async throws {
+    struct Update: Encodable { let artwork_url: String }
+    try await supabase
+        .schema("music")
+        .from("work")
+        .update(Update(artwork_url: url.absoluteString))
+        .eq("id", value: id)
+        .execute()
+}
+
+/// Clears a work's artwork URL. Encodes an explicit JSON null (a plain optional would be omitted).
+func clearWorkArtwork(id: UUID) async throws {
+    struct Update: Encodable {
+        enum CodingKeys: String, CodingKey { case artwork_url }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeNil(forKey: .artwork_url)
+        }
+    }
+    try await supabase
+        .schema("music")
+        .from("work")
+        .update(Update())
+        .eq("id", value: id)
+        .execute()
+}
+
+func setArtistImageURL(id: UUID, url: URL) async throws {
+    struct Update: Encodable { let image_url: String }
+    try await supabase
+        .schema("music")
+        .from("artist")
+        .update(Update(image_url: url.absoluteString))
+        .eq("id", value: id)
+        .execute()
+}
+
+func clearArtistImage(id: UUID) async throws {
+    struct Update: Encodable {
+        enum CodingKeys: String, CodingKey { case image_url }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeNil(forKey: .image_url)
+        }
+    }
+    try await supabase
+        .schema("music")
+        .from("artist")
+        .update(Update())
+        .eq("id", value: id)
+        .execute()
+}
+
 func insertArtist(_ artist: ArtistInsert) async throws {
     try await supabase
         .schema("music")
@@ -268,6 +391,64 @@ func insertPiece(_ piece: PieceInsert) async throws {
         .from("piece")
         .insert(piece)
         .execute()
+}
+
+// MARK: - Editions
+
+/// Inserts an edition and returns its new id.
+func insertEdition(_ edition: EditionInsert) async throws -> UUID {
+    let row: IdRow = try await supabase
+        .schema("music")
+        .from("work_edition")
+        .insert(edition)
+        .select("id")
+        .single()
+        .execute()
+        .value
+    return row.id
+}
+
+func updateEdition(id: UUID, update: EditionUpdate) async throws {
+    try await supabase.schema("music").from("work_edition").update(update).eq("id", value: id).execute()
+}
+
+func fetchEdition(id: UUID) async throws -> WorkEdition {
+    try await supabase.schema("music").from("work_edition").select().eq("id", value: id).single().execute().value
+}
+
+/// An edition can't be deleted while it has pieces (`piece.edition_id` is ON DELETE RESTRICT), so they go first.
+func deletePieceRows(editionId: UUID) async throws {
+    try await supabase.schema("music").from("piece").delete().eq("edition_id", value: editionId).execute()
+}
+
+func deleteEditionRow(id: UUID) async throws {
+    try await supabase.schema("music").from("work_edition").delete().eq("id", value: id).execute()
+}
+
+func setEditionArtworkURL(id: UUID, url: URL) async throws {
+    struct Update: Encodable { let artwork_url: String }
+    try await supabase.schema("music").from("work_edition")
+        .update(Update(artwork_url: url.absoluteString)).eq("id", value: id).execute()
+}
+
+/// Clears an edition's artwork URL (explicit JSON null), so the work's artwork shows again.
+func clearEditionArtwork(id: UUID) async throws {
+    struct Update: Encodable {
+        enum CodingKeys: String, CodingKey { case artwork_url }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeNil(forKey: .artwork_url)
+        }
+    }
+    try await supabase.schema("music").from("work_edition").update(Update()).eq("id", value: id).execute()
+}
+
+func insertPieceLink(_ link: PieceLinkInsert) async throws {
+    try await supabase.schema("music").from("piece_link").insert(link).execute()
+}
+
+func deletePieceLink(id: UUID) async throws {
+    try await supabase.schema("music").from("piece_link").delete().eq("id", value: id).execute()
 }
 
 

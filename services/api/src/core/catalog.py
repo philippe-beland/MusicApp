@@ -16,8 +16,9 @@ from src.core.models.analysis.chord_annotation import HarmonicFunction
 from src.core.models.analysis.musical_pattern import PatternType
 from src.core.models.metadata.artist import ArtistType
 from src.core.models.metadata.file import SourceType
-from src.core.models.metadata.work import WorkType
+from src.core.models.metadata.work import WorkForm, WorkType
 from src.core.models.metadata.work_artist import WorkArtistRole
+from src.core.models.metadata.work_edition import EditionType
 from src.core.models.structure.part_section import (
     NarrativeFunction,
     Role,
@@ -38,6 +39,8 @@ class Catalog:
 CATALOGS: list[Catalog] = [
     Catalog("artist_type", ArtistType, "ArtistType", "MusicApp/Models/Metadata/Artist.swift"),
     Catalog("work_type", WorkType, "WorkType", "MusicApp/Models/Metadata/Work.swift"),
+    Catalog("work_form", WorkForm, "WorkForm", "MusicApp/Models/Metadata/Work.swift"),
+    Catalog("edition_type", EditionType, "EditionType", "MusicApp/Models/Metadata/WorkEdition.swift"),
     Catalog("work_artist_role", WorkArtistRole, "WorkArtistRole", "MusicApp/Models/Metadata/WorkArtist.swift"),
     Catalog("source_type", SourceType, "SourceType", "MusicApp/Models/Metadata/File.swift"),
     Catalog("section_type", SectionType, "SectionType", "MusicApp/Models/Structure/Section.swift"),

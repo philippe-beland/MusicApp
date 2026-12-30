@@ -19,80 +19,132 @@ enum ImportService {
         let source_type: String
         let instrument_id: UUID?
         let storage_url: String
-        let is_primary: Bool
     }
     private struct WorkArtworkUpdate: Encodable { let artwork_url: String }
 
     // MARK: Entry point
 
-    /// Imports one file. Returns a short human-readable summary.
-    static func importFile(_ candidate: ImportCandidate) async throws -> String {
-        guard let sourceType = candidate.sourceType, let folder = sourceType.bunnyFolder else {
-            throw ImportError.unsupported("\(candidate.fileName) can't be imported yet.")
+    /// Where a draft's files go: the artist's work and (unless only artwork is attached) the piece.
+    /// Built once per draft by `prepare`, then handed to `importFile` for each file.
+    struct Target {
+        let artistName: String
+        let workId: UUID
+        let workTitle: String
+        /// The work's cover, if it has one; embedded cover art only fills it when nil.
+        var workArtworkURL: String?
+        let pieceId: UUID?
+        let pieceTitle: String
+    }
+
+    /// Finds or creates the artist, work and piece for a draft, then writes the reviewed details once.
+    /// Safe to repeat: everything is find-or-create and details only fill blanks unless overwriting.
+    static func prepare(_ draft: ImportDraft) async throws -> Target {
+        let artistName = draft.artist.trimmedOrNil ?? "Unknown"
+        let workTitle = draft.work.trimmedOrNil ?? "Unknown"
+
+        // Adding to an existing piece: its ids are known. The form started from the piece's own values,
+        // so writing it back only adds what the new files supplied (or what the user changed).
+        if let lock = draft.lock {
+            if !draft.pendingFiles.allSatisfy(\.belongsToWork) {
+                try await fillPieceMetadata(
+                    id: lock.pieceID, existing: lock.piece, details: draft.details,
+                    genreId: draft.details.genreId, overwrite: true
+                )
+            }
+            return Target(
+                artistName: artistName, workId: lock.workID, workTitle: workTitle,
+                workArtworkURL: lock.workArtworkURL, pieceId: lock.pieceID, pieceTitle: draft.title
+            )
         }
-        let artistName = candidate.artist.trimmedOrNil ?? "Unknown"
-        let workTitle = candidate.work.trimmedOrNil ?? "Unknown"
 
         let artistId = try await findOrCreateArtist(named: artistName)
         let work = try await findOrCreateWork(titled: workTitle, artistId: artistId)
 
+        // Only artwork attached: it belongs to the work, so there's no piece to create.
+        if draft.pendingFiles.allSatisfy(\.belongsToWork) {
+            return Target(
+                artistName: artistName, workId: work.id, workTitle: workTitle,
+                workArtworkURL: work.artworkUrl, pieceId: nil, pieceTitle: ""
+            )
+        }
+
+        guard let title = draft.title.trimmedOrNil else { throw ImportError.missingTitle }
+        let details = draft.details
+
+        let editionId = try await findOrCreateEdition(
+            workId: work.id, type: draft.editionType, subtitle: draft.editionSubtitle.trimmedOrNil
+        )
+
+        // Piece must exist first because its id is part of every file's storage path.
+        let (pieceId, existing) = try await findOrCreatePiece(
+            titled: title, workId: work.id, editionId: editionId, pieceNumber: details.pieceNumberValue
+        )
+
+        // By default existing values win; the user can opt to overwrite.
+        // A failed sibling-genre lookup must never fail the import, so it just leaves genre_id unset.
+        var genreId = details.genreId
+        if genreId == nil, existing?.genreId == nil {
+            genreId = (try? await siblingGenreId(workId: work.id)) ?? nil
+        }
+        try await fillPieceMetadata(
+            id: pieceId, existing: existing, details: details, genreId: genreId,
+            overwrite: draft.overwriteExisting
+        )
+
+        return Target(
+            artistName: artistName, workId: work.id, workTitle: workTitle,
+            workArtworkURL: work.artworkUrl, pieceId: pieceId, pieceTitle: title
+        )
+    }
+
+    /// Uploads one file and attaches it to the target. Returns a short human-readable summary.
+    static func importFile(_ file: ImportFile, into target: inout Target) async throws -> String {
+        guard let sourceType = file.sourceType, let folder = sourceType.bunnyFolder else {
+            throw ImportError.unsupported("\(file.fileName) can't be imported yet.")
+        }
+
         // Artwork images belong to the work, not to a piece.
         if sourceType == .artwork {
-            let url = try await BunnyStorage.upload(fileURL: candidate.url, ownerId: work.id, folder: .artwork)
-            try await setArtwork(url, workId: work.id)
-            return "Artwork set for “\(workTitle)”"
+            let url = try await BunnyStorage.upload(fileURL: file.url, ownerId: target.workId, folder: .artwork)
+            try await setArtwork(url, workId: target.workId)
+            target.workArtworkURL = url.absoluteString
+            return "Artwork set for “\(target.workTitle)”"
         }
+        guard let pieceId = target.pieceId else { throw ImportError.missingTitle }
 
-        guard let title = candidate.title.trimmedOrNil else { throw ImportError.missingTitle }
-
-        // 1. Metadata from the file's contents.
-        let content = try await readContent(of: candidate.url, sourceType: sourceType)
-
-        // 2. Storage path is deterministic, so a repeat import is detected before uploading.
-        //    Piece must exist first because its id is part of the path.
-        let (pieceId, existing) = try await findOrCreatePiece(
-            titled: title, workId: work.id, pieceNumber: candidate.pieceNumber ?? content.pieceNumber
-        )
+        // Storage path is deterministic, so a repeat import is detected before uploading.
         let path = BunnyStorage.storagePath(
-            fileName: candidate.fileName, ownerId: pieceId, folder: folder, artistName: artistName
+            fileName: file.fileName, ownerId: pieceId, folder: folder, artistName: target.artistName
         )
         let expectedURL = BunnyStorage.publicURL(for: path)?.absoluteString
-
         if let expectedURL, try await fileExists(storageURL: expectedURL) {
-            return "Already imported: \(candidate.fileName)"
+            return "Already imported"
         }
 
-        // 3. Fill piece fields the library doesn't have yet (existing values always win).
-        // A failed genre lookup must never fail the import, so it just leaves genre_id unset.
-        let genreId = existing?.genreId == nil
-            ? try? await resolveGenreId(tag: content.genre, workId: work.id) : nil
-        try await fillPieceMetadata(id: pieceId, existing: existing, content: content, genreId: genreId)
-
-        // 4. Upload + file row.
         let storageURL = try await BunnyStorage.upload(
-            fileURL: candidate.url, ownerId: pieceId, folder: folder, artistName: artistName
+            fileURL: file.url, ownerId: pieceId, folder: folder, artistName: target.artistName
         )
-        let instrumentId = try await findInstrumentId(named: candidate.instrumentName)
-        let hasPrimary = try await hasPrimaryFile(pieceId: pieceId, sourceType: sourceType)
+        let instrumentId = try await findInstrumentId(named: file.instrumentName)
         try await supabase.schema("music").from("file").insert(FileInsert(
             piece_id: pieceId,
             source_type: sourceType.rawValue,
             instrument_id: instrumentId,
-            storage_url: storageURL.absoluteString,
-            is_primary: !hasPrimary
+            storage_url: storageURL.absoluteString
         )).execute()
 
-        // 5. Embedded cover art from audio tags → work artwork (only when the work has none).
-        if sourceType == .audio, let art = content.artwork, work.artworkUrl == nil {
-            try? await uploadEmbeddedArtwork(art, workId: work.id)
+        // Embedded cover art from audio tags → work artwork (only when the work has none).
+        if sourceType == .audio, let art = file.artwork, target.workArtworkURL == nil,
+           let url = try? await uploadEmbeddedArtwork(art, workId: target.workId) {
+            target.workArtworkURL = url.absoluteString
         }
 
-        return "Imported \(sourceType.importLabel): \(title)"
+        return "Imported \(sourceType.importLabel)"
     }
 
     // MARK: Metadata
 
-    private static func readContent(of url: URL, sourceType: SourceType) async throws -> FileContentMetadata {
+    /// Reads what the file itself says (tags, parsed score). Used to pre-fill the review form.
+    static func readContent(of url: URL, sourceType: SourceType) async throws -> FileContentMetadata {
         switch sourceType {
         case .audio:
             return try await AudioMetadataReader.read(url)
@@ -104,23 +156,27 @@ enum ImportService {
     }
 
     private static func fillPieceMetadata(
-        id: UUID, existing: Piece?, content: FileContentMetadata, genreId: UUID?
+        id: UUID, existing: Piece?, details: ImportDetails, genreId: UUID?, overwrite: Bool
     ) async throws {
         var update = PieceUpdate()
         var changed = false
-        /// Only writes a value when the piece has none yet.
-        func fill<T>(_ current: T?, _ new: T?, _ set: (T) -> Void) {
-            if current == nil, let new { set(new); changed = true }
+        /// Writes a value when the piece has none yet, or always when overwriting.
+        /// A blank field never clears what's stored.
+        func fill<T: Equatable>(_ current: T?, _ new: T?, _ set: (T) -> Void) {
+            guard let new else { return }
+            if current == nil || (overwrite && current != new) { set(new); changed = true }
         }
-        fill(existing?.composer, content.composer?.trimmedOrNil) { update.composer = $0 }
-        fill(existing?.librettist, content.librettist?.trimmedOrNil) { update.librettist = $0 }
-        fill(existing?.copyright, content.copyright?.trimmedOrNil) { update.copyright = $0 }
-        fill(existing?.isrc, content.isrc) { update.isrc = $0 }
+        fill(existing?.composer, details.composer.trimmedOrNil) { update.composer = $0 }
+        fill(existing?.librettist, details.librettist.trimmedOrNil) { update.librettist = $0 }
+        fill(existing?.copyright, details.copyright.trimmedOrNil) { update.copyright = $0 }
+        fill(existing?.isrc, details.isrc.trimmedOrNil) { update.isrc = $0 }
         fill(existing?.genreId, genreId) { update.genre_id = $0 }
-        fill(existing?.keySignature, content.keySignature) { update.key_signature = $0 }
-        fill(existing?.timeSignature, content.timeSignature) { update.time_signature = $0 }
-        fill(existing?.tempoBPM, content.tempoBPM) { update.tempo_bpm = $0 }
-        fill(existing?.durationMS, content.durationMS) { update.duration_ms = $0 }
+        fill(existing?.keySignature, details.keySignature.trimmedOrNil) { update.key_signature = $0 }
+        fill(existing?.timeSignature, details.timeSignature.trimmedOrNil) { update.time_signature = $0 }
+        fill(existing?.tempoBPM, details.tempoBPM) { update.tempo_bpm = $0 }
+        fill(existing?.durationMS, details.durationMS) { update.duration_ms = $0 }
+        // The piece number is only editable on an existing piece when overwriting.
+        if existing != nil { fill(existing?.pieceNumber, details.pieceNumberValue) { update.piece_number = $0 } }
         guard changed else { return }
         try await updatePiece(id: id, update: update)
     }
@@ -137,14 +193,14 @@ enum ImportService {
     /// The genre for a piece: the file's genre tag matched to the `genre` tree by name or slug,
     /// else the genre another piece of the same work already has (so scores and PDFs without
     /// tags join their album). Returns nil rather than guessing.
-    private static func resolveGenreId(tag: String?, workId: UUID) async throws -> UUID? {
-        if let key = tag?.trimmed.lowercased(), !key.isEmpty {
-            let genres: [GenreRow] = try await fetchAllRows("genre")
-            let slug = genreAliases[key] ?? key.replacingOccurrences(of: " ", with: "-")
-            if let match = genres.first(where: { $0.name.lowercased() == key || $0.slug == slug }) {
-                return match.id
-            }
-        }
+    static func matchGenre(tag: String?, in genres: [GenreRow]) -> UUID? {
+        guard let key = tag?.trimmed.lowercased(), !key.isEmpty else { return nil }
+        let slug = genreAliases[key] ?? key.replacingOccurrences(of: " ", with: "-")
+        return genres.first(where: { $0.name.lowercased() == key || $0.slug == slug })?.id
+    }
+
+    /// The genre another piece of the same work already has, so untagged files join their album.
+    private static func siblingGenreId(workId: UUID) async throws -> UUID? {
         struct GenreRef: Decodable { let genreId: UUID?; enum CodingKeys: String, CodingKey { case genreId = "genre_id" } }
         let siblings: [GenreRef] = try await supabase.schema("music").from("piece")
             .select("genre_id").eq("work_id", value: workId).not("genre_id", operator: .is, value: "null")
@@ -163,13 +219,36 @@ enum ImportService {
     }
 
     private static func findOrCreateArtist(named name: String) async throws -> UUID {
-        let found: [IdRow] = try await supabase.schema("music").from("artist")
-            .select("id").ilike("name", pattern: likePattern(name)).limit(1)
-            .execute().value
-        if let id = found.first?.id { return id }
+        // "Beethoven, Ludwig van" and "Ludwig van Beethoven" are the same person.
+        let parts = name.contains(",") ? ArtistNameParser.parse(name) : nil
+        var spellings = [name.trimmed]
+        if let parts {
+            spellings.append(ArtistNameParser.natural(given: parts.given, family: parts.family))
+            spellings.append("\(parts.family), \(parts.given)")
+        }
+        for spelling in spellings {
+            let found: [IdRow] = try await supabase.schema("music").from("artist")
+                .select("id").ilike("name", pattern: likePattern(spelling)).limit(1)
+                .execute().value
+            if let id = found.first?.id { return id }
+        }
+        if let parts {
+            let found: [IdRow] = try await supabase.schema("music").from("artist")
+                .select("id")
+                .ilike("given_name", pattern: likePattern(parts.given))
+                .ilike("family_name", pattern: likePattern(parts.family))
+                .limit(1).execute().value
+            if let id = found.first?.id { return id }
+        }
 
+        // Only comma-form input is unambiguous enough to store the parts.
+        let insert = parts.map {
+            ArtistInsert(name: ArtistNameParser.natural(given: $0.given, family: $0.family),
+                         given_name: $0.given, family_name: $0.family,
+                         type: ArtistType.person.rawValue, country: nil)
+        } ?? ArtistInsert(name: name.trimmed, type: ArtistType.person.rawValue, country: nil)
         let created: IdRow = try await supabase.schema("music").from("artist")
-            .insert(ArtistInsert(name: name.trimmed, type: ArtistType.person.rawValue, country: nil))
+            .insert(insert)
             .select("id").single().execute().value
         return created.id
     }
@@ -196,19 +275,34 @@ enum ImportService {
         return WorkRef(id: created.id, artworkUrl: nil)
     }
 
+    /// The work's edition of this type and subtitle, created (after the existing ones) when missing.
+    private static func findOrCreateEdition(workId: UUID, type: EditionType, subtitle: String?) async throws -> UUID {
+        let editions: [WorkEdition] = try await supabase.schema("music").from("work_edition")
+            .select().eq("work_id", value: workId).execute().value
+        let wanted = subtitle?.lowercased() ?? ""
+        if let match = editions.first(where: {
+            $0.editionType == type && ($0.subtitle?.trimmed.lowercased() ?? "") == wanted
+        }) { return match.id }
+        return try await insertEdition(EditionInsert(
+            work_id: workId, edition_type: type.rawValue, subtitle: subtitle,
+            sort_order: (editions.map(\.sortOrder).max() ?? -1) + 1
+        ))
+    }
+
     private static func findOrCreatePiece(
-        titled title: String, workId: UUID, pieceNumber: Int?
+        titled title: String, workId: UUID, editionId: UUID, pieceNumber: Int?
     ) async throws -> (id: UUID, existing: Piece?) {
+        // The same title can exist in two editions (album track and film cue), so match within one.
         let found: [Piece] = try await supabase.schema("music").from("piece")
             .select()
             .ilike("title", pattern: likePattern(title))
-            .eq("work_id", value: workId)
+            .eq("edition_id", value: editionId)
             .limit(1)
             .execute().value
         if let piece = found.first { return (piece.id, piece) }
 
         let created: IdRow = try await supabase.schema("music").from("piece")
-            .insert(PieceInsert(work_id: workId, title: title.trimmed, piece_number: pieceNumber))
+            .insert(PieceInsert(work_id: workId, edition_id: editionId, title: title.trimmed, piece_number: pieceNumber))
             .select("id").single().execute().value
         return (created.id, nil)
     }
@@ -221,28 +315,19 @@ enum ImportService {
         return !rows.isEmpty
     }
 
-    private static func hasPrimaryFile(pieceId: UUID, sourceType: SourceType) async throws -> Bool {
-        let rows: [IdRow] = try await supabase.schema("music").from("file")
-            .select("id")
-            .eq("piece_id", value: pieceId)
-            .eq("source_type", value: sourceType.rawValue)
-            .eq("is_primary", value: true)
-            .limit(1).execute().value
-        return !rows.isEmpty
-    }
-
     private static func setArtwork(_ url: URL, workId: UUID) async throws {
         try await supabase.schema("music").from("work")
             .update(WorkArtworkUpdate(artwork_url: url.absoluteString))
             .eq("id", value: workId).execute()
     }
 
-    private static func uploadEmbeddedArtwork(_ art: ArtworkData, workId: UUID) async throws {
+    private static func uploadEmbeddedArtwork(_ art: ArtworkData, workId: UUID) async throws -> URL {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cover-\(UUID().uuidString).\(art.fileExtension)")
         try art.data.write(to: tmp)
         defer { try? FileManager.default.removeItem(at: tmp) }
         let url = try await BunnyStorage.upload(fileURL: tmp, fileName: "cover.\(art.fileExtension)", ownerId: workId, folder: .artwork)
         try await setArtwork(url, workId: workId)
+        return url
     }
 
     // MARK: Instruments
@@ -260,8 +345,14 @@ enum ImportService {
 
         if let exact = registry[key] { return exact.id }
 
+        /// Drops a plural "s" so "Keyboards" / "Guitars" match "Keyboard" / "Guitar" (but not "Bass" or "Brass").
+        func singular(_ w: String) -> String {
+            w.count > 3 && w.hasSuffix("s") && !w.hasSuffix("ss") ? String(w.dropLast()) : w
+        }
+        if let exact = registry.first(where: { singular($0.key) == singular(key) }) { return exact.value.id }
+
         func words(_ s: String) -> Set<String> {
-            Set(s.split(separator: " ").map(String.init).filter { Int($0) == nil })
+            Set(s.split(separator: " ").map(String.init).filter { Int($0) == nil }.map(singular))
         }
         let query = words(key)
         let best = registry.max { a, b in

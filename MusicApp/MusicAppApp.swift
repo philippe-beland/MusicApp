@@ -29,5 +29,15 @@ struct MusicAppApp: App {
                 audioManager.restoreState(from: dataProvider.works)
             }
         }
+
+        #if os(macOS)
+        // Scores open in their own window so they can go full screen.
+        WindowGroup("Score", id: ScoreReaderRoute.windowID, for: ScoreReaderRoute.self) { $route in
+            ScoreReaderWindow(route: route)
+                .environment(dataProvider)
+                .environment(audioManager)
+        }
+        .defaultSize(width: 900, height: 1100)
+        #endif
     }
 }

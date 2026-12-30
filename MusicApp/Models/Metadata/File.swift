@@ -17,7 +17,6 @@ struct File: Identifiable, Hashable, Codable {
 
     var sourceType: SourceType
     var storageURL: URL?
-    var isPrimary: Bool = false
 
     var instrumentId: UUID?
     /// Joined from `instrument(*)`; nil for files that aren't tied to one instrument (audio, full scores).
@@ -30,7 +29,6 @@ struct File: Identifiable, Hashable, Codable {
         case pieceId = "piece_id"
         case sourceType = "source_type"
         case storageURL = "storage_url"
-        case isPrimary = "is_primary"
         case instrumentId = "instrument_id"
         case instrument
     }
@@ -46,7 +44,6 @@ extension File {
             sourceType: try c.decodeIfPresent(String.self, forKey: .sourceType)
                 .flatMap(SourceType.init(rawValue:)) ?? .audio,
             storageURL: try c.decodeIfPresent(String.self, forKey: .storageURL).flatMap { URL(string: $0) },
-            isPrimary: try c.decodeIfPresent(Bool.self, forKey: .isPrimary) ?? false,
             instrumentId: try c.decodeIfPresent(UUID.self, forKey: .instrumentId),
             instrument: try c.decodeIfPresent(Instrument.self, forKey: .instrument)
         )

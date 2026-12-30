@@ -28,4 +28,13 @@ struct MusicalPattern: Identifiable, Hashable, Codable {
     var firstAppearanceNotes: String?
 
     var createdAt: Date?
+
+    // Leitmotif fields (only meaningful when `patternType == .leitmotiv`).
+
+    /// The universe that owns this leitmotif; nil for patterns outside any universe.
+    var universeId: UUID?
+    /// What the motif stands for: a character, place or idea ("Darth Vader", "The Shire").
+    var associatedWith: String?
+    /// Key of the reference statement ("G minor").
+    var canonicalKey: String?
 }

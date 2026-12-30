@@ -47,7 +47,7 @@ struct AnalysisMatrixView: View {
     var body: some View {
         content
             .navigationTitle("Analysis")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             .task { await load() }
             .sheet(item: $editTarget) { target in
                 PartSectionEditView(

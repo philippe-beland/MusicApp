@@ -65,4 +65,32 @@ enum BunnyStorage {
         }
         return cdnURL
     }
+
+    /// Deletes the file behind a CDN URL from storage. A file that is already gone counts as success,
+    /// and URLs that don't point at our CDN are left alone (they aren't ours to delete).
+    /// The CDN may keep serving a cached copy for a while afterwards.
+    static func delete(cdnURL: URL) async throws {
+        guard cdnURL.host == Secrets.bunnyCDNHostname.rawValue else { return }
+
+        var c = URLComponents()
+        c.scheme = "https"
+        c.host = Secrets.bunnyStorageHostname.rawValue
+        c.path = "/\(Secrets.bunnyStorageZone.rawValue)\(cdnURL.path)"
+        guard let deleteURL = c.url else {
+            throw ImportError.uploadFailed("invalid Bunny configuration")
+        }
+
+        var request = URLRequest(url: deleteURL)
+        request.httpMethod = "DELETE"
+        request.setValue(Secrets.bunnyStorageAPIKey.rawValue, forHTTPHeaderField: "AccessKey")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw ImportError.uploadFailed("no response")
+        }
+        guard (200..<300).contains(http.statusCode) || http.statusCode == 404 else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw ImportError.uploadFailed("HTTP \(http.statusCode) \(body)")
+        }
+    }
 }

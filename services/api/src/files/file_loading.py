@@ -78,7 +78,6 @@ def load_file(filepath: Path | str) -> Piece | None:
         source_type=metadata.source_type,
         instrument=instrument,
         storage_url=storage_url,
-        is_primary=True,
         piece_id=piece.id,
     )
 

@@ -22,7 +22,6 @@ struct Album: Identifiable, Hashable {
 
     // MARK: - Classification
     var appreciation: SoundtrackAppreciation?
-    var archived: Bool
     var inTheaters: Bool
 
     // MARK: - Dates

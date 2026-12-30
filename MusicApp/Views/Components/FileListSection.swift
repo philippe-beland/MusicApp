@@ -6,7 +6,11 @@ struct FileListSection: View {
     let work: Work
 
     @Environment(AudioPlayerManager.self) private var audioManager
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @State private var selectedPDF: File?
+    @State private var fileToDelete: File?
 
     private var pdfFiles: [File] {
         files.filter { $0.sourceType == .pdfScore }
@@ -49,6 +53,7 @@ struct FileListSection: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(file.storageURL == nil)
+                            .contextMenu { deleteButton(for: file) }
                         }
                     }
                 }
@@ -66,11 +71,14 @@ struct FileListSection: View {
                 }
             }
         }
+        #if os(iOS)
         .fullScreenCover(item: $selectedPDF) { file in
             ScoreReaderView(piece: piece, file: file, work: work) {
                 selectedPDF = nil
             }
         }
+        #endif
+        .confirmDeleteFile($fileToDelete)
     }
 
     @ViewBuilder
@@ -84,15 +92,8 @@ struct FileListSection: View {
                     .foregroundStyle(iconColor(for: file.sourceType))
                     .frame(width: 32)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(fileLabel(for: file))
-                        .font(.subheadline.weight(.medium))
-                    if file.isPrimary {
-                        Text("Primary")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text(fileLabel(for: file))
+                    .font(.subheadline.weight(.medium))
 
                 Spacer()
             }
@@ -103,6 +104,13 @@ struct FileListSection: View {
         }
         .buttonStyle(.plain)
         .disabled(file.storageURL == nil)
+        .contextMenu { deleteButton(for: file) }
+    }
+
+    private func deleteButton(for file: File) -> some View {
+        Button(role: .destructive) { fileToDelete = file } label: {
+            Label("Delete File", systemImage: "trash")
+        }
     }
 
     private func handleTap(_ file: File) {
@@ -115,7 +123,12 @@ struct FileListSection: View {
                 audioManager.nowPlayingPiece = piece
                 audioManager.nowPlayingWork = work
             }
+            #if os(macOS)
+            // On Mac the score opens in its own window, which can go full screen and sit beside the library.
+            openWindow(id: ScoreReaderRoute.windowID, value: ScoreReaderRoute(workID: work.id, pieceID: piece.id, fileID: file.id))
+            #else
             selectedPDF = file
+            #endif
         default:
             break
         }
@@ -170,9 +183,37 @@ struct FileListSection: View {
     }
 }
 
-/// Full-screen score reader. Swiping past the first/last page moves to the
+#if os(macOS)
+/// Identifies the score a Mac reader window shows.
+struct ScoreReaderRoute: Codable, Hashable {
+    static let windowID = "score-reader"
+    let workID: UUID
+    let pieceID: UUID
+    let fileID: UUID
+}
+
+/// Content of the Mac score window: finds the route's score in the loaded library.
+struct ScoreReaderWindow: View {
+    let route: ScoreReaderRoute?
+    @Environment(DataProvider.self) private var dataProvider
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let route,
+           let work = dataProvider.works.first(where: { $0.id == route.workID }),
+           let piece = work.pieces.first(where: { $0.id == route.pieceID }),
+           let file = piece.files?.first(where: { $0.id == route.fileID }) {
+            ScoreReaderView(piece: piece, file: file, work: work) { dismiss() }
+        } else {
+            ProgressView()   // the library is still loading
+        }
+    }
+}
+#endif
+
+/// Full-screen score reader (a window on Mac). Swiping past the first/last page moves to the
 /// previous/next piece of the work, keeping the same instrument's PDF.
-private struct ScoreReaderView: View {
+struct ScoreReaderView: View {
     let work: Work
     let onDone: () -> Void
 
@@ -185,6 +226,13 @@ private struct ScoreReaderView: View {
     /// `nil` means the full score (a PDF not tied to one instrument).
     private let instrumentId: UUID?
     @State private var startAtEnd = false
+    /// Bars start hidden so the page uses the full screen; a tap on the page toggles them.
+    #if os(iOS)
+    @State private var barsHidden = true
+    #else
+    // The Mac has no navigation bar to reveal, so the mini player starts visible.
+    @State private var barsHidden = false
+    #endif
 
     init(piece: Piece, file: File, work: Work, onDone: @escaping () -> Void) {
         self.work = work
@@ -235,10 +283,15 @@ private struct ScoreReaderView: View {
                     )
                     .id(url)
                     .ignoresSafeArea(edges: .bottom)
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.2)) { barsHidden.toggle() }
+                    }
                 }
 
-                if audioManager.isLoaded {
+                // Hidden together with the navigation bar so the page can use the full height.
+                if audioManager.isLoaded, !barsHidden {
                     MiniPlayerBar(manager: audioManager)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .toolbar {
@@ -258,6 +311,11 @@ private struct ScoreReaderView: View {
                     }
                 }
             }
+            #if os(iOS)
+            .toolbarVisibility(barsHidden ? .hidden : .visible, for: .navigationBar)
+            .statusBarHidden(barsHidden)
+            .persistentSystemOverlays(barsHidden ? .hidden : .automatic)
+            #endif
         }
     }
 

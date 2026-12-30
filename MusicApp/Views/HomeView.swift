@@ -70,7 +70,7 @@ struct WorkArtworkPlaceholder: View {
 
     private var iconName: String {
         switch work.workType {
-        case .symphony: "waveform.path"
+        case .multiMovement: "waveform.path"
         case .soundtrack: "film"
         case .album: "opticaldisc"
         default: "music.note"

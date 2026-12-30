@@ -16,7 +16,6 @@ struct AlbumRow: Codable, Sendable {
     let country: String?
     let length_seconds: Int?
     let appreciation: String?
-    let archived: Bool
     let in_theaters: Bool
     let project_release_date: String?
     let release_date: String?
@@ -95,7 +94,6 @@ extension AlbumRow {
             country: country,
             lengthSeconds: length_seconds,
             appreciation: appreciation.flatMap { SoundtrackAppreciation(rawValue: $0) },
-            archived: archived,
             inTheaters: in_theaters,
             projectReleaseDate: Discover.parseDay(project_release_date),
             releaseDate: Discover.parseDay(release_date),
@@ -112,20 +110,84 @@ extension AlbumRow {
 
 // MARK: - Fetch
 
-func fetchAlbums(includeArchived: Bool = false) async throws -> [Album] {
-    // Filter archived rows in the request (not the client) so we don't pull the
-    // whole table — PostgREST otherwise returns up to its 1000-row default cap.
-    let base = supabase
+/// Browses one page of a genre, optionally narrowed to a status. Filtering and
+/// paging happen in the request, so we never depend on PostgREST's row cap.
+func fetchAlbums(
+    genre: SoundtrackGenre,
+    status: AlbumStatusFilter,
+    period: DiscoverPeriod,
+    sort: DiscoverSort,
+    offset: Int,
+    limit: Int
+) async throws -> [Album] {
+    var query = supabase
         .schema("discover")
         .from("albums")
         .select()
-    let filtered = includeArchived ? base : base.eq("archived", value: false)
+        .eq("genre", value: genre.rawValue)
+    switch status {
+    case .unlistened:
+        query = query.filter("appreciation", operator: "is", value: "null")
+    case .value(let appreciation):
+        query = query.eq("appreciation", value: appreciation.rawValue)
+    }
+    // Albums without a release date drop out while a period is active.
+    if let start = period.startDay {
+        query = query.gte("release_date", value: start)
+    }
+    if let end = period.endDay {
+        query = query.lte("release_date", value: end)
+    }
 
-    let rows: [AlbumRow] = try await filtered
-        .order("title")
+    var ordered: PostgrestTransformBuilder = query
+    switch sort {
+    case .title:
+        ordered = ordered.order("title")
+    case .recentlyAdded:
+        // New albums have the latest created_at; rows imported in bulk share one, so
+        // fall back to the original Notion creation date, then the title.
+        ordered = ordered
+            .order("created_at", ascending: false, nullsFirst: false)
+            .order("notion_created_at", ascending: false, nullsFirst: false)
+            .order("title")
+    }
+
+    let rows: [AlbumRow] = try await ordered
+        .range(from: offset, to: offset + limit - 1)
         .execute()
         .value
+    return rows.map { $0.toAlbum() }
+}
 
+private struct SearchAlbumsParams: Encodable, Sendable {
+    let search: String
+    let genre_filter: String
+    let sort: String
+    let row_offset: Int
+    let row_limit: Int
+}
+
+/// Accent/case-insensitive search within a genre, across every status and period.
+/// Runs the `discover.search_albums` function (see `Database/discover_search_albums.sql`).
+func searchAlbums(
+    text: String,
+    genre: SoundtrackGenre,
+    sort: DiscoverSort,
+    offset: Int,
+    limit: Int
+) async throws -> [Album] {
+    let params = SearchAlbumsParams(
+        search: text,
+        genre_filter: genre.rawValue,
+        sort: sort.rawValue,
+        row_offset: offset,
+        row_limit: limit
+    )
+    let rows: [AlbumRow] = try await supabase
+        .schema("discover")
+        .rpc("search_albums", params: params)
+        .execute()
+        .value
     return rows.map { $0.toAlbum() }
 }
 
@@ -144,7 +206,6 @@ struct AlbumUpdate: Codable, Sendable {
     var actors: String?
     var country: String?
     var appreciation: String?
-    var archived: Bool?
     var in_theaters: Bool?
     var project_release_date: String?
     var release_date: String?
@@ -155,8 +216,8 @@ struct AlbumUpdate: Codable, Sendable {
     var updated_at: String?
 }
 
-/// `archived`/`in_theaters` are non-optional so the NOT NULL columns are always
-/// present on insert; nullable text columns may be omitted (encoded as null).
+/// `in_theaters` is non-optional so the NOT NULL column is always present on
+/// insert; nullable text columns may be omitted (encoded as null).
 struct AlbumInsert: Codable, Sendable {
     var title: String
     var artist: String?
@@ -168,7 +229,6 @@ struct AlbumInsert: Codable, Sendable {
     var actors: String?
     var country: String?
     var appreciation: String?
-    var archived: Bool = false
     var in_theaters: Bool = false
     var project_release_date: String?
     var release_date: String?

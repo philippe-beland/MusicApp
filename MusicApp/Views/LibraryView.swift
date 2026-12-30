@@ -72,10 +72,10 @@ struct LibraryView: View {
         let list = artistEntries(from: baseWorks, includeEmpty: genre == nil && !dataProvider.isFiltering)
         switch artistSort {
         case .name:
-            return list.sorted { byName($0.artist.name, $1.artist.name) }
+            return list.sorted { byName($0.artist.sortKey, $1.artist.sortKey) }
         case .workCount:
             return list.sorted {
-                $0.workCount == $1.workCount ? byName($0.artist.name, $1.artist.name) : $0.workCount > $1.workCount
+                $0.workCount == $1.workCount ? byName($0.artist.sortKey, $1.artist.sortKey) : $0.workCount > $1.workCount
             }
         case .recent:
             return list.sorted { ($0.lastListened ?? .distantPast) > ($1.lastListened ?? .distantPast) }
@@ -104,7 +104,7 @@ struct LibraryView: View {
 
         results.artists = artistEntries(from: works, includeEmpty: !dataProvider.isFiltering)
             .filter { $0.artist.name.localizedStandardContains(searchText) }
-            .sorted { byName($0.artist.name, $1.artist.name) }
+            .sorted { byName($0.artist.sortKey, $1.artist.sortKey) }
 
         results.works = works
             .filter {
@@ -140,11 +140,14 @@ struct LibraryView: View {
                 .navigationTitle("Library")
                 .searchable(
                     text: $searchText,
-                    placement: .navigationBarDrawer(displayMode: .always),
+                    placement: .drawer,
                     prompt: "Search artists, works, pieces"
                 )
                 .toolbar {
                     ToolbarItemGroup(placement: .primaryAction) {
+                        NavigationLink { UniverseListView() } label: {
+                            Label("Universes", systemImage: "film.stack")
+                        }
                         optionsMenu
                         addMenu
                     }
@@ -189,6 +192,16 @@ struct LibraryView: View {
             SwiftUI.Section("Sort artists by") {
                 Picker("Sort artists", selection: $artistSort) {
                     ForEach(ArtistSort.allCases) { Text($0.rawValue).tag($0) }
+                }
+            }
+            // Keeps only pieces that have sheet music (PDF, MusicXML, MuseScore, Guitar Pro) for the instrument.
+            SwiftUI.Section("Sheet music for") {
+                Picker("Instrument", selection: Binding(
+                    get: { dataProvider.sheetMusicInstrument },
+                    set: { dataProvider.sheetMusicInstrument = $0 }
+                )) {
+                    Text("Any instrument").tag(String?.none)
+                    ForEach(dataProvider.sheetMusicInstruments, id: \.self) { Text($0).tag(String?.some($0)) }
                 }
             }
             // Turning a status on HIDES pieces that already have it, leaving what's still to do.
@@ -262,7 +275,8 @@ struct LibraryView: View {
         } label: {
             HStack(spacing: 12) {
                 HueAvatar(hue: Theme.stableHue(for: entry.artist.name),
-                          initials: String(entry.artist.name.prefix(1)).uppercased(), size: 40)
+                          initials: entry.artist.initials, size: 40,
+                          imageURL: entry.artist.imageURL)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.artist.name)
                         .font(.sans(16, .medium))
@@ -338,7 +352,7 @@ struct LibraryView: View {
                                             .lineLimit(1)
                                     }
                                     Spacer(minLength: 8)
-                                    ProgressDots(piece: entry.piece)
+                                    ProgressDots(piece: entry.piece, workType: entry.work.workType)
                                 }
                             }
                             .listRowBackground(Theme.surface)
@@ -391,9 +405,13 @@ struct TabStrip<ID: Hashable>: View {
 
 // MARK: - Building blocks
 
-/// Square cover + title + artist, for the works grid.
+/// Square cover + title + artist (+ release year when known), for the works grid.
 struct WorkTile: View {
     let work: Work
+
+    private var releaseYear: Int? {
+        work.releaseDate.map { Calendar.current.component(.year, from: $0) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -407,6 +425,12 @@ struct WorkTile: View {
                 .font(.sans(13))
                 .foregroundStyle(Theme.secondaryText)
                 .lineLimit(1)
+            if let releaseYear {
+                // `String(_:)` avoids the locale's thousands separator ("2,019").
+                Text(String(releaseYear))
+                    .font(.sans(12))
+                    .foregroundStyle(Theme.tertiaryText)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -416,10 +440,12 @@ struct WorkTile: View {
 /// Square artwork that fills the width it is given; a tinted placeholder stands in until there is a cover.
 struct WorkCover: View {
     let work: Work
+    /// When set, this edition's own cover is shown if it has one.
+    var edition: WorkEdition? = nil
 
     private var icon: String {
         switch work.workType {
-        case .symphony: "waveform.path"
+        case .multiMovement: "waveform.path"
         case .soundtrack: "film"
         case .album: "opticaldisc"
         default: "music.note"
@@ -434,7 +460,7 @@ struct WorkCover: View {
         Theme.entityGradient(hue: Theme.stableHue(for: work.title))
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                if let url = work.artworkURL {
+                if let url = work.artworkURL(for: edition) {
                     AsyncImage(url: url) { phase in
                         if case .success(let image) = phase {
                             image.resizable().scaledToFill()
@@ -453,12 +479,13 @@ struct WorkCover: View {
     }
 }
 
-/// Five dots, one per study status in order (listened, score, transcribed, analyzed, played).
+/// One dot per applicable study status (listened, score, transcribed, analyzed, plus bass/guitar/solo for albums).
 struct ProgressDots: View {
     let piece: Piece
+    var workType: WorkType? = nil
 
     private var states: [Bool] {
-        [piece.listened, piece.scoreRead, piece.transcribed, piece.analyzed, piece.played]
+        PieceStatusFilter.applicable(to: workType ?? piece.work?.workType).map { piece[keyPath: $0.keyPath] }
     }
 
     var body: some View {
@@ -471,7 +498,7 @@ struct ProgressDots: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Progress")
-        .accessibilityValue("\(states.filter { $0 }.count) of 5 steps done")
+        .accessibilityValue("\(states.filter { $0 }.count) of \(states.count) steps done")
     }
 }
 
@@ -508,6 +535,8 @@ struct NewArtistView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
+    @State private var givenName = ""
+    @State private var familyName = ""
     @State private var type: ArtistType = .person
     @State private var country = ""
     @State private var isSaving = false
@@ -520,7 +549,12 @@ struct NewArtistView: View {
         NavigationStack {
             Form {
                 SwiftUI.Section("General") {
-                    TextField("Name", text: $name)
+                    if type == .person {
+                        TextField("First name", text: $givenName)
+                        TextField("Last name", text: $familyName)
+                    } else {
+                        TextField("Name", text: $name)
+                    }
                     Picker("Type", selection: $type) {
                         ForEach(ArtistType.allCases, id: \.self) { t in
                             Text(t.rawValue.capitalized).tag(t)
@@ -536,7 +570,7 @@ struct NewArtistView: View {
                 }
             }
             .navigationTitle("New Artist")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -547,7 +581,7 @@ struct NewArtistView: View {
                         ProgressView()
                     } else {
                         Button("Create") { create() }
-                            .disabled(name.trimmed.isEmpty)
+                            .disabled(type == .person ? familyName.trimmed.isEmpty : name.trimmed.isEmpty)
                     }
                 }
             }
@@ -560,7 +594,9 @@ struct NewArtistView: View {
         Task {
             do {
                 try await dataProvider.createArtist(
-                    name: name.trimmed,
+                    name: type == .person ? ArtistNameParser.natural(given: givenName, family: familyName) : name.trimmed,
+                    givenName: givenName,
+                    familyName: familyName,
                     type: type,
                     country: country.trimmedOrNil
                 )

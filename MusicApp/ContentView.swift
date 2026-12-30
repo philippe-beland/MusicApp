@@ -52,6 +52,7 @@ private struct PlayerAccessory: ViewModifier {
     @Binding var expand: Bool
 
     func body(content: Content) -> some View {
+        #if os(iOS)
         if #available(iOS 26.1, *) {
             content.tabViewBottomAccessory(isEnabled: manager.isLoaded) {
                 MiniPlayerBar(manager: manager, onExpand: { expand = true })
@@ -59,6 +60,9 @@ private struct PlayerAccessory: ViewModifier {
         } else {
             content
         }
+        #else
+        content   // macOS has no bottom accessory: each tab shows `miniPlayerInset` instead.
+        #endif
     }
 }
 
@@ -67,17 +71,25 @@ private struct MiniPlayerInset: ViewModifier {
     @Binding var expand: Bool
 
     func body(content: Content) -> some View {
+        #if os(iOS)
         if #available(iOS 26.1, *) {
             content
         } else {
-            content.safeAreaInset(edge: .bottom, spacing: 0) {
-                if manager.isLoaded {
-                    VStack(spacing: 0) {
-                        Divider()
-                        MiniPlayerBar(manager: manager, onExpand: { expand = true })
-                    }
-                    .background(.bar)
+            inset(content)
+        }
+        #else
+        inset(content)
+        #endif
+    }
+
+    private func inset(_ content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if manager.isLoaded {
+                VStack(spacing: 0) {
+                    Divider()
+                    MiniPlayerBar(manager: manager, onExpand: { expand = true })
                 }
+                .background(.bar)
             }
         }
     }

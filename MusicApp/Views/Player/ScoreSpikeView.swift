@@ -149,7 +149,7 @@ struct ScoreSpikeView: View {
                 ToolbarItem(placement: .secondaryAction) {
                     Toggle("Show annotations", isOn: $showAnnotations)
                 }
-                ToolbarItem(placement: .bottomBar) {
+                ToolbarItem(placement: .bottomBarOrAutomatic) {
                     Picker("Tool", selection: $tool) {
                         ForEach(AnnotationTool.allCases) { tool in
                             Text(tool.title).tag(tool)
@@ -171,7 +171,7 @@ struct ScoreSpikeView: View {
                 isPresented: Binding(get: { pending != nil }, set: { if !$0 { cancelPending() } })
             ) {
                 TextField(pending?.tool.placeholder ?? "", text: $pendingText)
-                    .textInputAutocapitalization(.never)
+                    .neverAutocapitalize()
                     .autocorrectionDisabled()
                 Button("Add") { commitPending() }
                 Button("Cancel", role: .cancel) { cancelPending() }
@@ -209,7 +209,7 @@ struct ScoreSpikeView: View {
                 .onDelete { drafts.remove(atOffsets: $0) }
             }
             .navigationTitle("Annotations (\(drafts.count))")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { showList = false }

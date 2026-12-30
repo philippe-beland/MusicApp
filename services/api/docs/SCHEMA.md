@@ -18,8 +18,12 @@ see [Enum Catalogs](#enum-catalogs).
 ## Table Map
 
 ```
+universe ──┬── work (work.universe_id)
+            └── musical_pattern (leitmotifs)
+
 artist ──── work_artist ──── work ──── work_template
                                └── piece ──── credit
+                                      ├── piece_leitmotif ── musical_pattern (leitmotiv)
                                       ├── file ── instrument (which part a score PDF is for)
                                       ├── section
                                       │     └── part_section ── musical_pattern
@@ -47,22 +51,28 @@ Person, ensemble, or alias. External IDs (mbid, spotify_id, qobuz_id) for cross-
 | `country` | TEXT | |
 | `members` | TEXT[] | For ensembles |
 | `mbid`, `spotify_id`, `qobuz_id` | TEXT | External IDs |
+| `image_url` | TEXT | Photo on Bunny CDN; NULL shows initials (migration 016) |
+| `given_name` | TEXT | People only: first name(s); `name` stays natural order "Ludwig van Beethoven" (migration 017) |
+| `family_name` | TEXT | People only: last name, used for sorting/index (migration 017) |
 
 
 ### `work`
 
-A musical work: album, symphony, suite, soundtrack, opera. Groups multiple pieces.
+A musical work: album, multi-movement work, single-movement work, soundtrack, opera. Groups its pieces.
+`work_type` says how the work behaves in the app; `form` says what kind of music it is.
 
 | Column | Type | Notes |
 |---|---|---|
 | `title` | TEXT | Required |
-| `work_type` | TEXT | `album`, `symphony`, `suite`, `soundtrack`, `opera`, `other` |
+| `work_type` | TEXT | `album`, `multi_movement`, `single_movement`, `soundtrack`, `opera`, `other` |
+| `form` | TEXT | Optional musical form (catalog `work_form`): `symphony`, `concerto`, `sonata`, `suite`, `tone_poem`, … (migration 018) |
 | `opus` | TEXT | Composer-assigned opus number: 'Op. 67', 'Op. 49' |
 | `catalogue_number` | TEXT | Scholar catalogue: 'BWV 1007', 'K. 550', 'D. 960' |
 | `release_date` | DATE | |
 | `premiere_date` / `premiere_location` | DATE / TEXT | Classical premieres |
 | `film_title` / `director` | TEXT | For soundtracks |
 | `label`, `producer`, `recording_studio` | TEXT | Commercial release credits |
+| `universe_id` | UUID FK | Optional universe the work belongs to; its pieces inherit it (migration 019) |
 | `awards` | TEXT[] | |
 | `artwork_url` | TEXT | Bunny CDN URL |
 | `mbid`, `spotify_id`, `qobuz_id` | TEXT | External IDs |
@@ -70,6 +80,19 @@ A musical work: album, symphony, suite, soundtrack, opera. Groups multiple piece
 Artists are linked via `work_artist`, not via a direct `artist_id` column.
 
 > `work.year` (INT) also exists in the database but is not used by the Python or Swift models; `release_date` is the source of truth.
+
+
+### `universe`
+
+A film, game or opera universe that owns leitmotifs (migration 019). Works join it through
+`work.universe_id` (one universe per work); deleting a universe keeps its works and
+leitmotifs and just clears their `universe_id`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `name` | TEXT | Required, unique case-insensitively |
+| `description`, `notes` | TEXT | |
+| `artwork_url` | TEXT | Bunny CDN URL |
 
 
 ### `work_artist`
@@ -135,7 +158,6 @@ Source files attached to a piece. Multiple files per piece are allowed.
 | `source_type` | TEXT | `musicxml`, `musescore`, `guitar_pro`, `midi`, `audio`, `pdf_score`, `video`, `artwork` |
 | `instrument_id` | UUID FK | Instrument a score PDF is for (Guitar, Bass Guitar, Drums…); NULL for audio and full scores |
 | `storage_url` | TEXT | Bunny CDN URL |
-| `is_primary` | BOOLEAN | The MusicXML used for all score position references |
 
 
 ### `genre`
@@ -298,6 +320,37 @@ An abstract recurring idea — a riff, motif, theme, bass line, etc.
 | `name` | 'Main riff', 'Fate motif' |
 | `pattern_type` | `riff`, `motif`, `theme`, `melody`, `ostinato`, `bass_line`, `harmonic_progression`, etc. |
 | `first_appearance_notes` | Free-text description of the canonical form |
+| `universe_id` | FK to universe — set on leitmotifs (migration 019) |
+| `associated_with` | What a leitmotif stands for: 'Darth Vader', 'The Shire' |
+| `canonical_key` | Key of the reference statement: 'G minor' |
+
+A **leitmotif** is a pattern with `pattern_type = 'leitmotiv'`, normally in a universe. Its tagged
+appearances are `piece_leitmotif` rows.
+
+### `piece_leitmotif`
+
+One occurrence of a leitmotif in a piece (migration 019). Positioned by audio time first, since
+film cues are usually audio-only; measures are optional. Several rows per piece and motif are allowed.
+A leitmotif with occurrences can't be deleted until they are removed (`ON DELETE RESTRICT`).
+
+| Column | Notes |
+|---|---|
+| `piece_id` | FK to piece (cascades) |
+| `pattern_id` | FK to musical_pattern |
+| `start_time_ms` / `end_time_ms` | Audio position; end must not precede start |
+| `start_measure` / `end_measure` | Score position (optional) |
+| `key_signature`, `modal_flavor` | Local key and mode of this statement |
+| `transformation_type` | Catalog; NULL = canonical form |
+| `variation_label` | Free text: 'slow, solo horn, minor' |
+| `instrumentation` / `instrument_id` | Who plays it (free text, optional instrument) |
+| `role` | `part_role` catalog: melody, countermelody… |
+| `narrative_function` | Catalog: establishment, climax… |
+| `dramatic_context` | What is on screen: 'Vader enters' |
+| `is_first_statement` | First appearance in the universe |
+| `confidence` | 0.0–1.0 |
+| `notes`, `order_index` | |
+
+No new enum catalogs: `transformation_type`, `part_role` and `narrative_function` are reused.
 
 ### `part_section`
 
@@ -399,6 +452,10 @@ SELECT apply_work_template(
 | `010_add_rls_policies.sql` | Row-level security policies for the tables added in 006–009 |
 | `011_enum_catalogs.sql` | Catalog tables for every enum; CHECK constraints replaced by foreign keys |
 | `012_file_instrument.sql` | file.instrument_id (backfilled from score PDF filenames) |
+| `016_artist_image_drop_file_is_primary.sql` | artist.image_url; drop file.is_primary |
+| `017_artist_name_parts.sql` | artist.given_name / family_name; backfills safe "Last, First" names |
+| `018_work_shape_and_form.sql` | work_type by behavior (multi/single movement); `work_form` catalog and work.form |
+| `019_universe_and_piece_leitmotif.sql` | universe; work.universe_id; musical_pattern universe_id / associated_with / canonical_key; piece_leitmotif; RLS for universe, piece_leitmotif and musical_pattern |
 
 ---
 
@@ -406,7 +463,7 @@ SELECT apply_work_template(
 
 Enum-like values (section types, roles, source types, …) live in small catalog tables
 (`code` PK, `label`, `sort_order`) in the `music` schema, and the columns that use them are
-foreign keys to `code` (migration 011). Catalogs: `artist_type`, `work_type`, `work_artist_role`,
+foreign keys to `code` (migration 011). Catalogs: `artist_type`, `work_type`, `work_form`, `work_artist_role`,
 `source_type`, `section_type`, `part_role`, `transformation_type`, `narrative_function`,
 `processing`, `layer_type`, `pattern_type`, `harmonic_function`, `difficulty_level`.
 

@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// The dominant colour of a cover, as hue / saturation / brightness in 0...1.
 struct CoverColor: Codable, Equatable {
@@ -44,7 +43,7 @@ final class CoverColorCache {
     /// zero saturation.
     nonisolated private static func extract(from url: URL) async -> CoverColor? {
         guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let image = UIImage(data: data)?.cgImage else { return nil }
+              let image = ImageDecoding.cgImage(from: data) else { return nil }
 
         let size = 24
         var pixels = [UInt8](repeating: 0, count: size * size * 4)
@@ -72,16 +71,30 @@ final class CoverColorCache {
         }
 
         let count = Double(size * size)
-        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0
         if total > 0.5 {
-            UIColor(red: r / total, green: g / total, blue: b / total, alpha: 1)
-                .getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
-            return CoverColor(hue: Double(hue), saturation: Double(saturation), brightness: Double(brightness))
+            let (hue, saturation, brightness) = hsb(red: r / total, green: g / total, blue: b / total)
+            return CoverColor(hue: hue, saturation: saturation, brightness: brightness)
         }
         // Greyscale cover: keep only how light it is.
-        UIColor(red: plainR / count, green: plainG / count, blue: plainB / count, alpha: 1)
-            .getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
-        return CoverColor(hue: 0, saturation: 0, brightness: Double(brightness))
+        let (_, _, brightness) = hsb(red: plainR / count, green: plainG / count, blue: plainB / count)
+        return CoverColor(hue: 0, saturation: 0, brightness: brightness)
+    }
+
+    /// RGB (0...1) to hue / saturation / brightness (0...1).
+    nonisolated private static func hsb(red: Double, green: Double, blue: Double) -> (Double, Double, Double) {
+        let top = max(red, green, blue), bottom = min(red, green, blue)
+        let delta = top - bottom
+        let saturation = top == 0 ? 0 : delta / top
+        guard delta > 0 else { return (0, saturation, top) }
+        var hue: Double
+        switch top {
+        case red: hue = ((green - blue) / delta).truncatingRemainder(dividingBy: 6)
+        case green: hue = (blue - red) / delta + 2
+        default: hue = (red - green) / delta + 4
+        }
+        hue /= 6
+        if hue < 0 { hue += 1 }
+        return (hue, saturation, top)
     }
 }
 

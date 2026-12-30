@@ -23,6 +23,8 @@ struct ArtistDetailView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showingNewWork = false
     @State private var showingEdit = false
+    @State private var deletion: DeletionTarget?
+    @Environment(\.dismiss) private var dismiss
     @State private var grouping: ArtistGrouping = .decade
     @State private var typeFilter: WorkType?
 
@@ -133,7 +135,7 @@ struct ArtistDetailView: View {
             let buckets = Dictionary(grouping: filteredWorks) { $0.workType }
             return WorkType.allCases.compactMap { type in
                 guard let works = buckets[type], !works.isEmpty else { return nil }
-                return WorkGroup(id: type.rawValue, title: type.rawValue.capitalized, hue: nil, works: works)
+                return WorkGroup(id: type.rawValue, title: type.displayName, hue: nil, works: works)
             }
         }
     }
@@ -153,15 +155,23 @@ struct ArtistDetailView: View {
         }
         .artworkWash(url: washWork?.artworkURL, key: liveArtist.name)
         .navigationTitle(liveArtist.name)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { showingNewWork = true } label: {
                     Label("Add Work", systemImage: "plus")
                 }
                 Button("Edit") { showingEdit = true }
+                Menu {
+                    Button(role: .destructive) { deletion = .artist(liveArtist) } label: {
+                        Label("Delete Artist", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
             }
         }
+        .confirmDeletion($deletion) { dismiss() }
         .sheet(isPresented: $showingNewWork) { NewWorkView(artist: liveArtist) }
         .sheet(isPresented: $showingEdit) { ArtistEditSheet(artist: liveArtist) }
     }
@@ -172,9 +182,11 @@ struct ArtistDetailView: View {
         let wide = sizeClass == .regular
         let avatar = HueAvatar(
             hue: Theme.stableHue(for: liveArtist.name),
-            initials: String(liveArtist.name.prefix(1)).uppercased(),
-            size: wide ? 120 : 96
+            initials: liveArtist.initials,
+            size: wide ? 120 : 96,
+            imageURL: liveArtist.imageURL
         )
+        .artworkEditing(.artist(liveArtist), badge: true, badgeInset: 0)
         let info = VStack(alignment: wide ? .leading : .center, spacing: 6) {
             Text(liveArtist.name)
                 .font(.serif(28, .bold))
@@ -261,7 +273,7 @@ struct ArtistDetailView: View {
             HStack(spacing: 8) {
                 LibraryChip(title: "All", isSelected: typeFilter == nil) { typeFilter = nil }
                 ForEach(availableTypes, id: \.self) { type in
-                    LibraryChip(title: type.rawValue.capitalized, isSelected: typeFilter == type) {
+                    LibraryChip(title: type.displayName, isSelected: typeFilter == type) {
                         typeFilter = (typeFilter == type) ? nil : type
                     }
                 }
@@ -319,6 +331,8 @@ struct ArtistEditSheet: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var name: String
+    @State private var givenName: String
+    @State private var familyName: String
     @State private var type: ArtistType
     @State private var country: String
     @State private var members: [String]
@@ -327,6 +341,10 @@ struct ArtistEditSheet: View {
     init(artist: Artist) {
         self.artist = artist
         _name = State(initialValue: artist.name)
+        // Stored parts, else a best-guess split the user can correct.
+        let parts = ArtistNameParser.parse(artist.name)
+        _givenName = State(initialValue: artist.givenName ?? parts?.given ?? "")
+        _familyName = State(initialValue: artist.familyName ?? parts?.family ?? (artist.type == .person ? artist.name : ""))
         _type = State(initialValue: artist.type)
         _country = State(initialValue: artist.country ?? "")
         _members = State(initialValue: artist.members)
@@ -337,7 +355,12 @@ struct ArtistEditSheet: View {
         NavigationStack {
             Form {
                 SwiftUI.Section("General") {
-                    TextField("Name", text: $name)
+                    if type == .person {
+                        TextField("First name", text: $givenName)
+                        TextField("Last name", text: $familyName)
+                    } else {
+                        TextField("Name", text: $name)
+                    }
                     Picker("Type", selection: $type) {
                         ForEach(ArtistType.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                     }
@@ -366,7 +389,7 @@ struct ArtistEditSheet: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Edit Artist")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(isSaving)
@@ -377,7 +400,7 @@ struct ArtistEditSheet: View {
                     } else {
                         Button("Save") { save() }
                             .fontWeight(.semibold)
-                            .disabled(name.trimmed.isEmpty)
+                            .disabled(type == .person ? familyName.trimmed.isEmpty : name.trimmed.isEmpty)
                     }
                 }
             }
@@ -391,8 +414,16 @@ struct ArtistEditSheet: View {
         Task {
             do {
                 var updated = artist
-                updated.name = name.trimmed
                 updated.type = type
+                if type == .person {
+                    updated.givenName = givenName.trimmedOrNil
+                    updated.familyName = familyName.trimmedOrNil
+                    updated.name = ArtistNameParser.natural(given: givenName, family: familyName)
+                } else {
+                    updated.givenName = nil
+                    updated.familyName = nil
+                    updated.name = name.trimmed
+                }
                 updated.country = country.trimmedOrNil
                 updated.members = members.map(\.trimmed).filter { !$0.isEmpty }
                 updated.notes = notes.trimmedOrNil
@@ -475,7 +506,7 @@ struct NewWorkView: View {
                     TextField("Title", text: $title)
                     Picker("Type", selection: $workType) {
                         ForEach(WorkType.allCases, id: \.self) { t in
-                            Text(t.rawValue.capitalized).tag(t)
+                            Text(t.displayName).tag(t)
                         }
                     }
                 }
@@ -488,7 +519,7 @@ struct NewWorkView: View {
             }
             .themedForm()
             .navigationTitle("New Work")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }

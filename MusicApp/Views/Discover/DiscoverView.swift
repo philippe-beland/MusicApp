@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 // MARK: - Discover Root
 
@@ -7,74 +6,33 @@ import UIKit
 struct DiscoverView: View {
     @Environment(DiscoverProvider.self) private var discover
     @Environment(DataProvider.self) private var dataProvider
-
-    /// Appreciation is how the user tracks whether they've listened to an album:
-    /// no appreciation = still "to listen", any value = listened (that opinion).
-    private enum AppreciationFilter: Hashable {
-        case value(SoundtrackAppreciation)
-        case unlistened
-    }
+    @Environment(\.openURL) private var openURL
 
     @State private var searchText = ""
-    /// A genre tab. Unclassified only appears when some album has no recognised genre.
-    private enum GenreTab: Hashable {
-        case genre(SoundtrackGenre)
-        case unclassified
-
-        var title: String {
-            switch self {
-            case .genre(let genre): genre.displayName
-            case .unclassified: "Unclassified"
-            }
-        }
-        var storageKey: String {
-            switch self {
-            case .genre(let genre): genre.rawValue
-            case .unclassified: "-"
-            }
-        }
-    }
 
     /// The genre tab is remembered between launches; the status filter always starts on "To listen".
     @AppStorage("discover.genre") private var genreRaw = ""
-    @State private var selectedStatus: AppreciationFilter = .unlistened
-
-    private var tabs: [GenreTab] {
-        SoundtrackGenre.allCases.map(GenreTab.genre)
-            + (discover.albums.contains { $0.genre == nil } ? [GenreTab.unclassified] : [])
-    }
+    @State private var selectedStatus: AlbumStatusFilter = .unlistened
+    @State private var selectedSort: DiscoverSort = .title
+    @State private var period = DiscoverPeriod()
+    @State private var showingPeriodSheet = false
+    @State private var showingNewAlbum = false
 
     /// Falls back to the first genre when nothing valid is stored.
-    private var selectedTab: GenreTab {
-        get { tabs.first { $0.storageKey == genreRaw } ?? tabs[0] }
-        nonmutating set { genreRaw = newValue.storageKey }
+    private var selectedGenre: SoundtrackGenre {
+        get { SoundtrackGenre(rawValue: genreRaw) ?? SoundtrackGenre.allCases[0] }
+        nonmutating set { genreRaw = newValue.rawValue }
     }
-    @State private var showingNewAlbum = false
 
     private var isSearching: Bool { !searchText.trimmed.isEmpty }
 
-    private var shownAlbums: [Album] {
-        let tab = selectedTab
-        var base = discover.albums.filter { album in
-            switch tab {
-            case .genre(let genre): album.genre == genre
-            case .unclassified: album.genre == nil
-            }
-        }
-        base = base.filter { album in
-            switch selectedStatus {
-            case .unlistened: album.appreciation == nil
-            case .value(let value): album.appreciation == value
-            }
-        }
-        guard isSearching else { return base }
-        return base.filter {
-            $0.title.localizedStandardContains(searchText) ||
-            ($0.artist?.localizedStandardContains(searchText) ?? false) ||
-            ($0.director?.localizedStandardContains(searchText) ?? false) ||
-            ($0.author?.localizedStandardContains(searchText) ?? false) ||
-            ($0.genre?.displayName.localizedStandardContains(searchText) ?? false)
-        }
+    /// Albums come pre-filtered (and paged) from the database for `query`.
+    private var shownAlbums: [Album] { discover.albums }
+
+    /// The database query for what's on screen. Searching covers every status and period in the genre.
+    private var query: DiscoverQuery {
+        DiscoverQuery(genre: selectedGenre, status: selectedStatus, period: period,
+                      sort: selectedSort, search: searchText.trimmed)
     }
 
     var body: some View {
@@ -86,8 +44,7 @@ struct DiscoverView: View {
                 .searchable(text: $searchText, prompt: "Search albums")
                 .toolbar {
                     ToolbarItemGroup(placement: .primaryAction) {
-                        statusMenu
-                        archiveButton
+                        filterMenu
                         Button { showingNewAlbum = true } label: {
                             Label("Add Album", systemImage: "plus")
                         }
@@ -96,14 +53,34 @@ struct DiscoverView: View {
                 .sheet(isPresented: $showingNewAlbum) {
                     AlbumEditView(mode: .create)
                 }
-                // Reload the section's albums each time Discover is opened.
-                .task { await discover.loadAll() }
+                .sheet(isPresented: $showingPeriodSheet) {
+                    ReleasePeriodSheet(period: $period)
+                }
+                // Reloads on open and whenever genre/status/period/sort/search change. Status and
+                // period don't matter while searching, so they're dropped from the key then.
+                .task(id: reloadKey) {
+                    // Debounce typing; changing the key cancels this task and restarts it.
+                    if isSearching {
+                        try? await Task.sleep(for: .milliseconds(300))
+                        if Task.isCancelled { return }
+                    }
+                    await discover.load(query)
+                }
         }
+    }
+
+    private var reloadKey: DiscoverQuery {
+        var key = query
+        if isSearching {
+            key.status = .unlistened
+            key.period = DiscoverPeriod()
+        }
+        return key
     }
 
     @ViewBuilder
     private var content: some View {
-        if discover.isLoading {
+        if discover.isLoading && shownAlbums.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if shownAlbums.isEmpty {
             emptyState
@@ -123,6 +100,15 @@ struct DiscoverView: View {
                                 onSetAppreciation: { setAppreciation($0, for: album) },
                                 onCopy: { copyTitleArtist(for: album) }
                             )
+                            // Reaching the last loaded row fetches the next page.
+                            .onAppear {
+                                if album.id == shownAlbums.last?.id {
+                                    Task { await discover.loadMore() }
+                                }
+                            }
+                        }
+                        if discover.isLoadingMore {
+                            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8)
                         }
                     }
                 }
@@ -136,47 +122,79 @@ struct DiscoverView: View {
 
     /// "12 albums · To listen"
     private var countLine: String {
-        "\(shownAlbums.count) \(shownAlbums.count == 1 ? "album" : "albums") · \(statusTitle)"
+        // "+" when more pages remain in the database.
+        var line = "\(shownAlbums.count)\(discover.hasMore ? "+" : "") \(shownAlbums.count == 1 ? "album" : "albums") · \(statusTitle)"
+        if period.isActive && !isSearching { line += " · \(periodTitle)" }
+        return line
     }
 
     private var statusTitle: String {
+        if isSearching { return "All statuses" }
         switch selectedStatus {
-        case .unlistened: "To listen"
-        case .value(let value): value.displayName
+        case .unlistened: return "To listen"
+        case .value(let value): return value.displayName
         }
     }
 
     /// Pinned genre tabs: the genre is the first decision when looking for something to hear.
     private var genreTabs: some View {
         TabStrip(
-            items: tabs.map { ($0, $0.title) },
-            selection: Binding(get: { selectedTab }, set: { selectedTab = $0 })
+            items: SoundtrackGenre.allCases.map { ($0, $0.displayName) },
+            selection: Binding(get: { selectedGenre }, set: { selectedGenre = $0 })
         )
     }
 
-    /// Which albums to show by status. "To listen" is the default; anything else is a deliberate filter.
-    private var statusMenu: some View {
+    /// Status, sort and release period. Defaults ("To listen", A–Z, any period) show the plain
+    /// icon; anything else is a deliberate filter and fills it.
+    private var filterMenu: some View {
         Menu {
-            Picker("Status", selection: $selectedStatus) {
-                Text("To listen").tag(AppreciationFilter.unlistened)
-                ForEach(SoundtrackAppreciation.allCases) { value in
-                    Text(value.displayName).tag(AppreciationFilter.value(value))
+            SwiftUI.Section("Status") {
+                Picker("Status", selection: $selectedStatus) {
+                    Text("To listen").tag(AlbumStatusFilter.unlistened)
+                    ForEach(SoundtrackAppreciation.allCases) { value in
+                        Text(value.displayName).tag(AlbumStatusFilter.value(value))
+                    }
+                }
+            }
+            SwiftUI.Section("Sort by") {
+                Picker("Sort", selection: $selectedSort) {
+                    ForEach(DiscoverSort.allCases) { sort in
+                        Text(sort.displayName).tag(sort)
+                    }
+                }
+            }
+            SwiftUI.Section("Release date") {
+                Button {
+                    showingPeriodSheet = true
+                } label: {
+                    Label(period.isActive ? "Period: \(periodTitle)" : "Choose period…",
+                          systemImage: "calendar")
+                }
+                if period.isActive {
+                    Button("Clear period", role: .destructive) { period = DiscoverPeriod() }
                 }
             }
         } label: {
-            Label("Status", systemImage: selectedStatus == .unlistened
-                  ? "line.3.horizontal.decrease.circle"
-                  : "line.3.horizontal.decrease.circle.fill")
+            Label("Filter", systemImage: hasCustomFilters
+                  ? "line.3.horizontal.decrease.circle.fill"
+                  : "line.3.horizontal.decrease.circle")
         }
     }
 
-    private var archiveButton: some View {
-        Button {
-            discover.showArchived.toggle()
-            Task { await discover.loadAll() }
-        } label: {
-            Label(discover.showArchived ? "Hide archived" : "Show archived",
-                  systemImage: discover.showArchived ? "archivebox.fill" : "archivebox")
+    private var hasCustomFilters: Bool {
+        selectedStatus != .unlistened || selectedSort != .title || period.isActive
+    }
+
+    /// "Mar 2019 – Dec 2019", "From 2019", "Until 2019".
+    private var periodTitle: String {
+        func text(_ value: MonthYear) -> String {
+            "\(Calendar.current.shortMonthSymbols[value.month - 1]) \(value.year)"
+        }
+        switch (period.from, period.to) {
+        case let (from?, to?): return "\(text(from)) – \(text(to))"
+        case let (from?, nil): return "From \(text(from))"
+        case let (nil, to?): return "Until \(text(to))"
+        case (nil, nil): return ""
         }
     }
 
@@ -207,11 +225,11 @@ struct DiscoverView: View {
             parts.append(credit)
         }
         let query = parts.joined(separator: " ")
-        UIPasteboard.general.string = query
+        Clipboard.copy(query)
         Task { await openQobuz(searching: query) }
     }
 
-    /// Tries several ways of reaching Qobuz and stops at the first one iOS accepts:
+    /// Tries several ways of reaching Qobuz and stops at the first one the system accepts:
     /// the app schemes (search, then plain launch), then the Qobuz web player (login
     /// required). The player keeps its search state out of the URL, so `?q=` may be
     /// ignored; the query is on the clipboard either way.
@@ -224,31 +242,127 @@ struct DiscoverView: View {
         ]
         for candidate in candidates {
             guard let url = URL(string: candidate) else { continue }
-            if await UIApplication.shared.open(url) { return }
+            let accepted = await withCheckedContinuation { continuation in
+                openURL(url) { continuation.resume(returning: $0) }
+            }
+            if accepted { return }
         }
     }
 
     @ViewBuilder
     private var emptyState: some View {
-        if isSearching {
+        if let error = discover.error {
+            ContentUnavailableView("Couldn't load albums",
+                                   systemImage: "exclamationmark.triangle",
+                                   description: Text(error))
+        } else if isSearching {
             ContentUnavailableView.search(text: searchText)
-        } else if !discover.albums.isEmpty {
+        } else {
             ContentUnavailableView(
                 selectedStatus == .unlistened ? "Nothing left to listen to" : "Nothing here",
                 systemImage: selectedStatus == .unlistened ? "checkmark.circle" : "line.3.horizontal.decrease.circle",
                 description: Text(selectedStatus == .unlistened
-                                  ? "Every \(selectedTab.title) album has been listened to."
-                                  : "No \(selectedTab.title) album is marked \(statusTitle). Pick another status in the filter menu.")
+                                  ? "No \(selectedGenre.displayName) album left to listen to."
+                                  : "No \(selectedGenre.displayName) album is marked \(statusTitle). Pick another status in the filter menu.")
             )
-        } else {
-            ContentUnavailableView {
-                Label("No Albums", systemImage: "film.stack")
-            } description: {
-                Text("Add a soundtrack to start classifying it.")
-            } actions: {
-                Button("Add Album") { showingNewAlbum = true }
+        }
+    }
+}
+
+// MARK: - Release Period
+
+/// Picks an inclusive month/year window on the album release date. Either end may be
+/// left on "Any" for an open range. Changes apply immediately.
+struct ReleasePeriodSheet: View {
+    @Binding var period: DiscoverPeriod
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                SwiftUI.Section {
+                    MonthYearPicker(title: "From", value: $period.from, defaultMonth: 1)
+                    MonthYearPicker(title: "To", value: $period.to, defaultMonth: 12)
+                } header: {
+                    FormSectionHeader(title: "Release date")
+                } footer: {
+                    Text("Albums without a release date are hidden while a period is set.")
+                }
+
+                SwiftUI.Section {
+                    // One tap for the common "what did I like in 2019" case.
+                    Button("Whole year of \(wholeYearLabel)") { selectWholeYear() }
+                        .disabled(anchorYear == nil)
+                    Button("Clear period", role: .destructive) { period = DiscoverPeriod() }
+                        .disabled(!period.isActive)
+                }
+            }
+            .themedForm()
+            .navigationTitle("Release Period")
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
             }
         }
+        .presentationDetents([.medium])
+    }
+
+    /// The year the shortcut applies to: the "From" year, else the "To" year.
+    private var anchorYear: Int? { period.from?.year ?? period.to?.year }
+
+    private var wholeYearLabel: String { anchorYear.map(String.init) ?? "…" }
+
+    private func selectWholeYear() {
+        guard let year = anchorYear else { return }
+        period = DiscoverPeriod(from: MonthYear(year: year, month: 1),
+                                to: MonthYear(year: year, month: 12))
+    }
+}
+
+/// A year menu plus, once a year is chosen, a month menu. "Any" clears the value.
+private struct MonthYearPicker: View {
+    let title: String
+    @Binding var value: MonthYear?
+    /// Month used when a year is first picked (January for "From", December for "To").
+    let defaultMonth: Int
+
+    private var years: [Int] {
+        let current = Calendar.current.component(.year, from: Date())
+        return Array((1920...(current + 1)).reversed())
+    }
+
+    var body: some View {
+        Picker("\(title) year", selection: yearBinding) {
+            Text("Any").tag(Int?.none)
+            ForEach(years, id: \.self) { year in
+                Text(String(year)).tag(Int?.some(year))
+            }
+        }
+        if let current = value {
+            Picker("\(title) month", selection: monthBinding(current)) {
+                ForEach(1...12, id: \.self) { month in
+                    Text(Calendar.current.monthSymbols[month - 1]).tag(month)
+                }
+            }
+        }
+    }
+
+    private var yearBinding: Binding<Int?> {
+        Binding(
+            get: { value?.year },
+            set: { year in
+                value = year.map { MonthYear(year: $0, month: value?.month ?? defaultMonth) }
+            }
+        )
+    }
+
+    private func monthBinding(_ current: MonthYear) -> Binding<Int> {
+        Binding(
+            get: { current.month },
+            set: { value = MonthYear(year: current.year, month: $0) }
+        )
     }
 }
 
@@ -311,7 +425,6 @@ struct AlbumListRow: View {
                                 background: appreciation.color.opacity(0.15))
                     }
                     if album.inTheaters { PillTag(text: "In Theaters") }
-                    if album.archived { PillTag(text: "Archived") }
                 }
             }
 
@@ -388,7 +501,6 @@ struct AlbumEditView: View {
 
     // Classification
     @State private var appreciation: SoundtrackAppreciation?
-    @State private var archived: Bool
     @State private var inTheaters: Bool
 
     // Dates
@@ -420,7 +532,6 @@ struct AlbumEditView: View {
         _actors = State(initialValue: album?.actors ?? "")
         _country = State(initialValue: album?.country ?? "")
         _appreciation = State(initialValue: album?.appreciation)
-        _archived = State(initialValue: album?.archived ?? false)
         _inTheaters = State(initialValue: album?.inTheaters ?? false)
         _hasProjectReleaseDate = State(initialValue: album?.projectReleaseDate != nil)
         _projectReleaseDate = State(initialValue: album?.projectReleaseDate ?? Date())
@@ -472,7 +583,6 @@ struct AlbumEditView: View {
                             Text(appreciation.displayName).tag(SoundtrackAppreciation?.some(appreciation))
                         }
                     }
-                    Toggle("Archived", isOn: $archived)
                 } header: {
                     FormSectionHeader(title: "Classification")
                 }
@@ -510,7 +620,7 @@ struct AlbumEditView: View {
             }
             .themedForm()
             .navigationTitle(isEditing ? "Edit Album" : "New Album")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -543,9 +653,9 @@ struct AlbumEditView: View {
     @ViewBuilder
     private func linkField(_ label: String, text: Binding<String>) -> some View {
         TextField(label, text: text)
-            .textInputAutocapitalization(.never)
+            .neverAutocapitalize()
             .autocorrectionDisabled()
-            .keyboardType(.URL)
+            .inputKeyboard(.url)
     }
 
     // MARK: Actions
@@ -596,7 +706,6 @@ struct AlbumEditView: View {
             actors: actors.trimmedOrNil,
             country: country.trimmedOrNil,
             appreciation: appreciation?.rawValue,
-            archived: archived,
             in_theaters: inTheaters,
             project_release_date: Discover.dayString(hasProjectReleaseDate ? projectReleaseDate : nil),
             release_date: Discover.dayString(hasReleaseDate ? releaseDate : nil),
@@ -619,7 +728,6 @@ struct AlbumEditView: View {
         album.actors = actors.trimmedOrNil
         album.country = country.trimmedOrNil
         album.appreciation = appreciation
-        album.archived = archived
         album.inTheaters = inTheaters
         album.projectReleaseDate = hasProjectReleaseDate ? projectReleaseDate : nil
         album.releaseDate = hasReleaseDate ? releaseDate : nil

@@ -143,8 +143,14 @@ class AudioPlayerManager {
         Task {
             do {
                 let (data, _) = try await URLSession.shared.data(from: url)
-                guard let image = UIImage(data: data) else { return }
-                let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                guard let pixels = ImageDecoding.cgImage(from: data) else { return }
+                let size = CGSize(width: pixels.width, height: pixels.height)
+                #if canImport(UIKit)
+                let image = UIImage(cgImage: pixels)
+                #else
+                let image = NSImage(cgImage: pixels, size: size)
+                #endif
+                let artwork = MPMediaItemArtwork(boundsSize: size) { _ in image }
                 await MainActor.run {
                     self.cachedArtwork = artwork
                     self.updateNowPlayingInfo()
@@ -213,14 +219,19 @@ class AudioPlayerManager {
     /// Advance to the next piece in the current work, or stop if at the end.
     private func playNextInWork() {
         guard let work = nowPlayingWork,
-              let currentPiece = nowPlayingPiece,
-              let currentIndex = work.pieces.firstIndex(where: { $0.id == currentPiece.id }),
-              currentIndex + 1 < work.pieces.count else {
-            // End of work — stop playback
+              let currentPiece = nowPlayingPiece else {
             stop()
             return
         }
-        let nextPiece = work.pieces[currentIndex + 1]
+        // Tracks follow each other within one edition, not across the work's editions.
+        let siblings = work.pieces(in: currentPiece.editionId)
+        guard let currentIndex = siblings.firstIndex(where: { $0.id == currentPiece.id }),
+              currentIndex + 1 < siblings.count else {
+            // End of edition — stop playback
+            stop()
+            return
+        }
+        let nextPiece = siblings[currentIndex + 1]
         // Only advance if the next piece has audio
         guard nextPiece.files?.contains(where: { $0.sourceType == .audio }) == true else {
             stop()
@@ -266,12 +277,13 @@ class AudioPlayerManager {
         }
         guard let work = nowPlayingWork,
               let currentPiece = nowPlayingPiece,
-              let currentIndex = work.pieces.firstIndex(where: { $0.id == currentPiece.id }),
+              case let siblings = work.pieces(in: currentPiece.editionId),
+              let currentIndex = siblings.firstIndex(where: { $0.id == currentPiece.id }),
               currentIndex > 0 else {
             player?.seek(to: .zero)
             return
         }
-        let prevPiece = work.pieces[currentIndex - 1]
+        let prevPiece = siblings[currentIndex - 1]
         guard prevPiece.files?.contains(where: { $0.sourceType == .audio }) == true else { return }
         play(piece: prevPiece, work: work)
     }

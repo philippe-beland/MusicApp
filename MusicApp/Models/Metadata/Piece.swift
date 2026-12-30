@@ -4,6 +4,8 @@ struct Piece: Identifiable, Hashable, Codable {
     let id: UUID
     /// Parent work id (`piece.work_id`); `work` itself is attached when the library is assembled.
     var workId: UUID?
+    /// The edition (release) this piece belongs to (`piece.edition_id`).
+    var editionId: UUID
     var work: Work?
 
     // External IDs
@@ -45,16 +47,24 @@ struct Piece: Identifiable, Hashable, Codable {
     var scoreRead: Bool = false
     var transcribed: Bool = false
     var analyzed: Bool = false
-    var played: Bool = false
+    /// Album-only practice statuses (bass, guitar, guitar solo); other work types never use them.
+    var playedBass: Bool = false
+    var playedGuitar: Bool = false
+    var playedGuitarSolo: Bool = false
 
     // Not columns — attached when the library is assembled.
     var sections: [Section]?
     var files: [File]?
     var credits: [Credit]?
+    /// Leitmotif occurrences tagged in this piece, in piece order.
+    var leitmotifs: [PieceLeitmotif]?
+    /// Loose links to related pieces (album track ↔ cue), in both directions.
+    var links: [PieceLink]?
 
     enum CodingKeys: String, CodingKey {
         case id
         case workId = "work_id"
+        case editionId = "edition_id"
         case mbid
         case spotifyId = "spotify_id"
         case qobuzId = "qobuz_id"
@@ -74,7 +84,10 @@ struct Piece: Identifiable, Hashable, Codable {
         case timecode = "time_code"
         case listened
         case scoreRead = "score_read"
-        case transcribed, analyzed, played
+        case transcribed, analyzed
+        case playedBass = "played_bass"
+        case playedGuitar = "played_guitar"
+        case playedGuitarSolo = "played_guitar_solo"
     }
 }
 
@@ -86,6 +99,7 @@ extension Piece {
         self.init(
             id: try c.decode(UUID.self, forKey: .id),
             workId: try c.decodeIfPresent(UUID.self, forKey: .workId),
+            editionId: try c.decode(UUID.self, forKey: .editionId),
             mbid: try c.decodeIfPresent(String.self, forKey: .mbid),
             spotifyId: try c.decodeIfPresent(String.self, forKey: .spotifyId),
             qobuzId: try c.decodeIfPresent(String.self, forKey: .qobuzId),
@@ -112,7 +126,9 @@ extension Piece {
             scoreRead: try c.decodeIfPresent(Bool.self, forKey: .scoreRead) ?? false,
             transcribed: try c.decodeIfPresent(Bool.self, forKey: .transcribed) ?? false,
             analyzed: try c.decodeIfPresent(Bool.self, forKey: .analyzed) ?? false,
-            played: try c.decodeIfPresent(Bool.self, forKey: .played) ?? false
+            playedBass: try c.decodeIfPresent(Bool.self, forKey: .playedBass) ?? false,
+            playedGuitar: try c.decodeIfPresent(Bool.self, forKey: .playedGuitar) ?? false,
+            playedGuitarSolo: try c.decodeIfPresent(Bool.self, forKey: .playedGuitarSolo) ?? false
         )
     }
 }

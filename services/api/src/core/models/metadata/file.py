@@ -72,7 +72,6 @@ class File(BaseModel):
     source_type: SourceType
     instrument: Optional[Instrument] = None
     storage_url: Optional[str] = None
-    is_primary: bool = False
 
     def to_db(self) -> dict:
         return {
@@ -83,7 +82,6 @@ class File(BaseModel):
                 str(self.instrument.id) if self.instrument and self.instrument.id else None
             ),
             "storage_url": self.storage_url,
-            "is_primary": self.is_primary,
         }
 
     @classmethod
@@ -97,5 +95,4 @@ class File(BaseModel):
             source_type=SourceType(record["source_type"]),
             instrument=Instrument.from_db(instr_data) if isinstance(instr_data, dict) else None,
             storage_url=record.get("storage_url"),
-            is_primary=record.get("is_primary", False),
         )

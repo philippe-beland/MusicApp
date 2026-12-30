@@ -1,12 +1,64 @@
 import Foundation
 
+/// How a work behaves in the app (which fields and screens it gets), not what the music is.
+/// The musical kind lives in `WorkForm`.
 enum WorkType: String, CaseIterable, Codable {
     case album
-    case symphony
-    case suite
+    case multiMovement = "multi_movement"
+    case singleMovement = "single_movement"
     case soundtrack
     case opera
     case other
+
+    var displayName: String {
+        switch self {
+        case .album: "Album"
+        case .multiMovement: "Multi-movement"
+        case .singleMovement: "Single movement"
+        case .soundtrack: "Soundtrack"
+        case .opera: "Opera"
+        case .other: "Other"
+        }
+    }
+}
+
+/// Musical form of a classical work (optional, independent of `WorkType`).
+enum WorkForm: String, CaseIterable, Codable {
+    case symphony
+    case concerto
+    case sonata
+    case suite
+    case chamber
+    case tonePoem = "tone_poem"
+    case overture
+    case prelude
+    case etude
+    case variations
+    case fugue
+    case mass
+    case songCycle = "song_cycle"
+    case ballet
+    case other
+
+    var displayName: String {
+        switch self {
+        case .symphony: "Symphony"
+        case .concerto: "Concerto"
+        case .sonata: "Sonata"
+        case .suite: "Suite"
+        case .chamber: "Chamber work"
+        case .tonePoem: "Tone poem"
+        case .overture: "Overture"
+        case .prelude: "Prelude"
+        case .etude: "Étude"
+        case .variations: "Variations"
+        case .fugue: "Fugue"
+        case .mass: "Mass / Requiem"
+        case .songCycle: "Song cycle"
+        case .ballet: "Ballet"
+        case .other: "Other"
+        }
+    }
 }
 
 struct Work: Identifiable, Hashable, Codable {
@@ -25,6 +77,8 @@ struct Work: Identifiable, Hashable, Codable {
     var workType: WorkType
     /// The raw `work_type` column. `workType` collapses NULL and codes unknown to the app to `.other`.
     var storedWorkType: String?
+    /// Musical form (symphony, tone poem, …); nil when not set.
+    var form: WorkForm?
     var country: String?
     var releaseDate: Date?
     var artworkURL: URL?
@@ -48,9 +102,23 @@ struct Work: Identifiable, Hashable, Codable {
     
     var notes: String?
 
+    /// The universe this work belongs to (`work.universe_id`); its pieces inherit it.
+    var universeId: UUID?
 
     /// Not columns — attached from `work_artist` and `piece` when the library is assembled.
     var pieces: [Piece] = []
+    /// Releases of this work (`work_edition`), attached at assembly; always at least one.
+    var editions: [WorkEdition] = []
+
+    /// Pieces of one edition, in work order.
+    func pieces(in editionId: UUID) -> [Piece] {
+        pieces.filter { $0.editionId == editionId }
+    }
+
+    /// Artwork shown for an edition: its own when set, else the work's.
+    func artworkURL(for edition: WorkEdition?) -> URL? {
+        edition?.artworkURL ?? artworkURL
+    }
 
     /// Primary artist for display: the composer if present, else the first credited artist.
     /// Genre is no longer stored on the work — it's derived from the work's pieces.
@@ -77,6 +145,7 @@ struct Work: Identifiable, Hashable, Codable {
         case qobuzId = "qobuz_id"
         case title
         case workType = "work_type"
+        case form
         case country
         case releaseDate = "release_date"
         case artworkURL = "artwork_url"
@@ -88,6 +157,7 @@ struct Work: Identifiable, Hashable, Codable {
         case director, awards, label, producer
         case recordingStudio = "recording_studio"
         case notes
+        case universeId = "universe_id"
     }
 }
 
@@ -104,6 +174,7 @@ extension Work {
             workType: try c.decodeIfPresent(String.self, forKey: .workType)
                 .flatMap(WorkType.init(rawValue:)) ?? .other,
             storedWorkType: try c.decodeIfPresent(String.self, forKey: .workType),
+            form: try c.decodeIfPresent(String.self, forKey: .form).flatMap(WorkForm.init(rawValue:)),
             country: try c.decodeIfPresent(String.self, forKey: .country),
             releaseDate: DBDate.parse(try c.decodeIfPresent(String.self, forKey: .releaseDate)),
             artworkURL: try c.decodeIfPresent(String.self, forKey: .artworkURL).flatMap { URL(string: $0) },
@@ -117,7 +188,8 @@ extension Work {
             label: try c.decodeIfPresent(String.self, forKey: .label),
             producer: try c.decodeIfPresent(String.self, forKey: .producer),
             recordingStudio: try c.decodeIfPresent(String.self, forKey: .recordingStudio),
-            notes: try c.decodeIfPresent(String.self, forKey: .notes)
+            notes: try c.decodeIfPresent(String.self, forKey: .notes),
+            universeId: try c.decodeIfPresent(UUID.self, forKey: .universeId)
         )
     }
 
@@ -130,6 +202,7 @@ extension Work {
         try c.encodeIfPresent(qobuzId, forKey: .qobuzId)
         try c.encode(title, forKey: .title)
         try c.encode(workType, forKey: .workType)
+        try c.encodeIfPresent(form, forKey: .form)
         try c.encodeIfPresent(country, forKey: .country)
         try c.encodeIfPresent(DBDate.string(releaseDate), forKey: .releaseDate)
         try c.encodeIfPresent(artworkURL?.absoluteString, forKey: .artworkURL)
@@ -144,5 +217,6 @@ extension Work {
         try c.encodeIfPresent(producer, forKey: .producer)
         try c.encodeIfPresent(recordingStudio, forKey: .recordingStudio)
         try c.encodeIfPresent(notes, forKey: .notes)
+        try c.encodeIfPresent(universeId, forKey: .universeId)
     }
 }

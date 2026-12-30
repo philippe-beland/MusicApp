@@ -76,10 +76,64 @@ struct ArtworkData {
     var fileExtension: String
 }
 
+// MARK: - Editable details
+
+/// The piece metadata the user can review and correct before importing.
+/// Text fields are strings so they bind straight to the form; they are parsed on import.
+struct ImportDetails: Equatable {
+    var composer = ""
+    var librettist = ""
+    var copyright = ""
+    var isrc = ""
+    var keySignature = ""
+    var timeSignature = ""
+    var tempo = ""
+    var pieceNumber = ""
+    var genreId: UUID?
+    /// Measured from the audio, so it is shown but not editable.
+    var durationMS: Int?
+
+    init() {}
+
+    private static func formatTempo(_ bpm: Double) -> String {
+        bpm.truncatingRemainder(dividingBy: 1) == 0 ? String(Int(bpm)) : String(bpm)
+    }
+
+    /// The values a piece already has, so a form for an existing piece starts from them.
+    init(piece: Piece) {
+        composer = piece.composer ?? ""
+        librettist = piece.librettist ?? ""
+        copyright = piece.copyright ?? ""
+        isrc = piece.isrc ?? ""
+        keySignature = piece.keySignature ?? ""
+        timeSignature = piece.timeSignature ?? ""
+        tempo = piece.tempoBPM.map(Self.formatTempo) ?? ""
+        pieceNumber = piece.pieceNumber.map(String.init) ?? ""
+        genreId = piece.genreId
+        durationMS = piece.durationMS
+    }
+
+    init(content: FileContentMetadata, pieceNumber: Int?, genreId: UUID?) {
+        composer = content.composer?.trimmed ?? ""
+        librettist = content.librettist?.trimmed ?? ""
+        copyright = content.copyright?.trimmed ?? ""
+        isrc = content.isrc?.trimmed ?? ""
+        keySignature = content.keySignature?.trimmed ?? ""
+        timeSignature = content.timeSignature?.trimmed ?? ""
+        tempo = content.tempoBPM.map(Self.formatTempo) ?? ""
+        self.pieceNumber = (pieceNumber ?? content.pieceNumber).map(String.init) ?? ""
+        self.genreId = genreId
+        durationMS = content.durationMS
+    }
+
+    var tempoBPM: Double? { Double(tempo.trimmed) }
+    var pieceNumberValue: Int? { Int(pieceNumber.trimmed) }
+}
+
 // MARK: - Import item
 
-/// One file queued for import, with the identity the user can still correct before importing.
-struct ImportCandidate: Identifiable {
+/// One file attached to a piece (a guitar score, a bass score, the audio…).
+struct ImportFile: Identifiable {
     enum Status: Equatable {
         case ready
         case importing
@@ -92,17 +146,103 @@ struct ImportCandidate: Identifiable {
     let id = UUID()
     let url: URL
     let sourceType: SourceType?
-    var artist: String
-    var work: String
-    var title: String
-    var pieceNumber: Int?
+    /// Which instrument this file is for (e.g. "Bass"); matched against the instrument table on import.
     var instrumentName: String?
     var status: Status
+    /// Embedded cover art (audio), previewed in the review and uploaded as the work's artwork.
+    var artwork: ArtworkData?
+    /// True while the file's contents are being read.
+    var isInspecting = false
+    /// Why the file's contents couldn't be read, if they couldn't.
+    var inspectNote: String?
 
     var fileName: String { url.lastPathComponent }
+
     var isImportable: Bool {
         if case .unsupported = status { return false }
         return true
+    }
+
+    var isFinished: Bool {
+        if case .done = status { return true }
+        return false
+    }
+
+    var isFailed: Bool {
+        if case .failed = status { return true }
+        return false
+    }
+
+    /// Artwork images belong to the work, not to a piece.
+    var belongsToWork: Bool { sourceType == .artwork }
+}
+
+/// One piece and every file that goes with it. The identity and details are edited once for all files.
+struct ImportDraft: Identifiable {
+    let id = UUID()
+    var artist: String
+    var work: String
+    /// Which release of the work the piece belongs to (every piece belongs to one).
+    var editionType: EditionType = .album
+    /// Tells apart two editions of the same type; blank for a plain one.
+    var editionSubtitle = ""
+    var title: String
+    var files: [ImportFile]
+
+    /// Editable metadata, pre-filled from the files' contents.
+    var details = ImportDetails()
+    /// What the files themselves said, kept to mark which fields still hold the pre-filled value.
+    var prefill = ImportDetails()
+    /// When the piece already exists, replace its stored values with the ones above.
+    var overwriteExisting = false
+
+    /// Set when files are added to a piece that already exists (from its own page). The identity and
+    /// details are then fixed, so only the files and their instruments are reviewed.
+    struct Lock {
+        let piece: Piece
+        let workID: UUID
+        let workArtworkURL: String?
+        var pieceID: UUID { piece.id }
+    }
+    var lock: Lock?
+
+    /// Files still to import.
+    var pendingFiles: [ImportFile] { files.filter { $0.isImportable && !$0.isFinished } }
+    var isFinished: Bool { !files.isEmpty && files.contains(where: \.isImportable) && pendingFiles.isEmpty }
+    var isImporting: Bool { files.contains { $0.status == .importing } }
+    var isInspecting: Bool { files.contains(where: \.isInspecting) }
+    var hasFailure: Bool { files.contains(where: \.isFailed) }
+    var hasImportableFile: Bool { files.contains(where: \.isImportable) }
+    /// Only artwork is attached, so no piece is created.
+    var isArtworkOnly: Bool { !files.isEmpty && files.allSatisfy(\.belongsToWork) }
+    var artwork: ArtworkData? { files.lazy.compactMap(\.artwork).first }
+
+    /// Files that group together share artist, work, edition and title.
+    var groupKey: String {
+        [artist, work, editionType.rawValue, editionSubtitle, title].map { $0.trimmed.lowercased() }.joined(separator: "|")
+    }
+}
+
+extension ImportDetails {
+    private static let textFields: [WritableKeyPath<ImportDetails, String>] = [
+        \.composer, \.librettist, \.copyright, \.isrc, \.keySignature, \.timeSignature, \.tempo, \.pieceNumber,
+    ]
+
+    /// Fills the blanks of `details` (and of its `prefill` twin) from another file's contents.
+    /// Anything already typed or pre-filled is kept, so the first file that knows a value wins.
+    static func fillBlanks(_ details: inout ImportDetails, _ prefill: inout ImportDetails, from incoming: ImportDetails) {
+        for field in textFields where details[keyPath: field].trimmed.isEmpty && !incoming[keyPath: field].isEmpty {
+            details[keyPath: field] = incoming[keyPath: field]
+            prefill[keyPath: field] = incoming[keyPath: field]
+        }
+        if details.genreId == nil, let genre = incoming.genreId {
+            details.genreId = genre
+            prefill.genreId = genre
+        }
+        if details.durationMS == nil, let duration = incoming.durationMS {
+            details.durationMS = duration
+            prefill.durationMS = duration
+        }
     }
 }
 

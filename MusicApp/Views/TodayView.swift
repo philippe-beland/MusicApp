@@ -105,7 +105,9 @@ struct TodayView: View {
         if !piece.scoreRead { return "Next: read the score" }
         if !piece.transcribed { return "Next: transcribe" }
         if !piece.analyzed { return "Next: analyze" }
-        if !piece.played { return "Next: practice" }
+        if piece.work?.workType == .album, !(piece.playedBass || piece.playedGuitar || piece.playedGuitarSolo) {
+            return "Next: practice"
+        }
         return nil
     }
 

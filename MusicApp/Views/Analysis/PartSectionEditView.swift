@@ -98,7 +98,7 @@ struct PartSectionEditView: View {
                         Spacer()
                         TextField("start", text: $startMeasure)
                             .multilineTextAlignment(.trailing)
-                            .keyboardType(.numberPad)
+                            .inputKeyboard(.numberPad)
                             .frame(width: 80)
                     }
                     HStack {
@@ -106,7 +106,7 @@ struct PartSectionEditView: View {
                         Spacer()
                         TextField("end", text: $endMeasure)
                             .multilineTextAlignment(.trailing)
-                            .keyboardType(.numberPad)
+                            .inputKeyboard(.numberPad)
                             .frame(width: 80)
                     }
                 }
@@ -147,7 +147,7 @@ struct PartSectionEditView: View {
             }
             .themedForm()
             .navigationTitle(existing == nil ? "New Passage" : "Edit Passage")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }

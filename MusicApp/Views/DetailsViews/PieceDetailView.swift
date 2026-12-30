@@ -1,8 +1,74 @@
 import SwiftUI
 
+/// Wraps the piece screen so the user can swipe sideways (or use the arrows) to move
+/// between the pieces of the same work.
+struct PieceDetailView: View {
+    let piece: Piece
+    let work: Work
+    @Environment(DataProvider.self) private var dataProvider
+    @State private var currentID: UUID?
+    /// Direction of the last move, so the new page slides in from the matching side.
+    @State private var forward = true
+
+    /// Pieces of this piece's edition, so paging never jumps between editions.
+    private var pieces: [Piece] {
+        (dataProvider.works.first(where: { $0.id == work.id }) ?? work).pieces(in: piece.editionId)
+    }
+
+    private var index: Int? { pieces.firstIndex(where: { $0.id == (currentID ?? piece.id) }) }
+
+    private var current: Piece {
+        index.map { pieces[$0] } ?? piece
+    }
+
+    var body: some View {
+        PieceDetailContent(piece: current, work: work)
+            .id(current.id)
+            .transition(.asymmetric(
+                insertion: .move(edge: forward ? .trailing : .leading),
+                removal: .move(edge: forward ? .leading : .trailing)
+            ).combined(with: .opacity))
+            // Horizontal-dominant drags only, so vertical scrolling is untouched.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 40)
+                    .onEnded { value in
+                        let dx = value.translation.width, dy = value.translation.height
+                        guard abs(dx) > 80, abs(dx) > abs(dy) * 2 else { return }
+                        move(dx < 0 ? 1 : -1)
+                    }
+            )
+            .toolbar {
+                ToolbarItemGroup(placement: .bottomBarOrAutomatic) {
+                    if pieces.count > 1 {
+                        Button { move(-1) } label: { Image(systemName: "chevron.left") }
+                            .disabled(!canMove(-1))
+                        Spacer()
+                        if let index { Text("\(index + 1) of \(pieces.count)").font(.mono(12)) }
+                        Spacer()
+                        Button { move(1) } label: { Image(systemName: "chevron.right") }
+                            .disabled(!canMove(1))
+                    }
+                }
+            }
+    }
+
+    private func canMove(_ step: Int) -> Bool {
+        guard let index else { return false }
+        return pieces.indices.contains(index + step)
+    }
+
+    private func move(_ step: Int) {
+        guard canMove(step), let index else { return }
+        forward = step > 0
+        withAnimation(.easeInOut(duration: 0.25)) {
+            currentID = pieces[index + step].id
+        }
+    }
+}
+
 /// The study screen for one piece: play it with its sections on a timeline, track progress
 /// through the five study steps, then read down the page: info, score, sections, analysis.
-struct PieceDetailView: View {
+private struct PieceDetailContent: View {
     let piece: Piece
     let work: Work
     @Environment(DataProvider.self) private var dataProvider
@@ -10,13 +76,40 @@ struct PieceDetailView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showingSectionPicker = false
     @State private var showingEdit = false
+    @State private var showingEditWork = false
+    @State private var showingAddFiles = false
+    @State private var deletion: DeletionTarget?
+    @Environment(\.dismiss) private var dismiss
     @State private var capturedTimeMs = 0
+    @State private var occurrenceTarget: OccurrenceEditTarget?
+    @State private var showingLeitmotifPicker = false
+    /// Playhead (ms) when Add was pressed, so a slow pick still lands where it was heard.
+    @State private var pickerStartMs: Int?
+    @State private var toast: TagToast?
+
+    /// Live tags land this long before the tap, to make up for reaction time. Editable afterwards.
+    private static let liveTagLeadMs = 1000
+
+    /// A single-movement work with just this piece: the piece page stands in for the work page.
+    private var isWholeWork: Bool {
+        liveWork.workType == .singleMovement && liveWork.editions.count == 1 && liveWork.pieces.count == 1
+    }
+
+    /// This piece's edition, whose own cover (when set) replaces the work's.
+    private var edition: WorkEdition? {
+        liveWork.editions.first { $0.id == livePiece.editionId }
+    }
 
     /// Live piece from the data provider (reflects DB changes), falling back to the snapshot.
     private var livePiece: Piece {
         dataProvider.works
             .flatMap(\.pieces)
             .first(where: { $0.id == piece.id }) ?? piece
+    }
+
+    /// Live work, so the cover disappears right after it is removed.
+    private var liveWork: Work {
+        dataProvider.works.first(where: { $0.id == work.id }) ?? work
     }
 
     private var hasAudio: Bool {
@@ -32,7 +125,8 @@ struct PieceDetailView: View {
                         VStack(alignment: .leading, spacing: 20) {
                             header
                             if hasAudio { PiecePlayer(piece: livePiece, work: work) }
-                            PieceProgressStepper(piece: livePiece)
+                            liveTagBar
+                            PieceProgressStepper(piece: livePiece, workType: work.workType)
                             leftDetails
                         }
                         .frame(width: 340)
@@ -44,7 +138,8 @@ struct PieceDetailView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         header
                         if hasAudio { PiecePlayer(piece: livePiece, work: work) }
-                        PieceProgressStepper(piece: livePiece)
+                        liveTagBar
+                        PieceProgressStepper(piece: livePiece, workType: work.workType)
                         stackedContent(wide: false)
                     }
                 }
@@ -53,16 +148,57 @@ struct PieceDetailView: View {
             .padding(.top, 8)
             .padding(.bottom, 32)
         }
-        .artworkWash(url: work.artworkURL, key: work.title)
+        .artworkWash(url: liveWork.artworkURL(for: edition), key: work.title)
         .navigationTitle(work.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
                 Button("Edit") { showingEdit = true }
+                Menu {
+                    Button { showingEditWork = true } label: {
+                        Label("Edit Work", systemImage: "square.and.pencil")
+                    }
+                    if isWholeWork {
+                        // The piece is the work's only content, so deleting it deletes the work.
+                        Button(role: .destructive) { deletion = .work(liveWork) } label: {
+                            Label("Delete Work", systemImage: "trash")
+                        }
+                    } else {
+                        Button(role: .destructive) { deletion = .piece(livePiece) } label: {
+                            Label("Delete Piece", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
             }
         }
+        .confirmDeletion($deletion) { dismiss() }
         .sheet(isPresented: $showingEdit) {
             PieceEditSheet(piece: livePiece, work: work)
+        }
+        .sheet(isPresented: $showingEditWork) {
+            WorkEditSheet(work: liveWork)
+        }
+        .sheet(isPresented: $showingAddFiles) {
+            ImportView(piece: livePiece, work: work).environment(dataProvider)
+        }
+        .sheet(item: $occurrenceTarget) { target in
+            OccurrenceEditSheet(piece: livePiece, work: liveWork, target: target)
+        }
+        .overlay(alignment: .bottom) {
+            if let toast {
+                TagToastView(toast: toast) { undo(toast) }
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: toast?.id)
+        // Each new tag restarts the timer; the message fades after a few seconds.
+        .task(id: toast?.id) {
+            guard toast != nil else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            toast = nil
         }
     }
 
@@ -74,14 +210,18 @@ struct PieceDetailView: View {
                 hue: Theme.stableHue(for: work.title),
                 size: 72,
                 cornerRadius: 10,
-                imageURL: work.artworkURL
+                imageURL: liveWork.artworkURL(for: edition)
             )
+            .artworkEditing(liveWork.editions.count > 1 && edition != nil ? .edition(edition!, in: liveWork) : .work(liveWork))
             VStack(alignment: .leading, spacing: 4) {
-                Text(livePiece.title)
+                // The work is its one piece, so it is titled like the work.
+                Text(isWholeWork ? liveWork.title : livePiece.title)
                     .font(.serif(22, .bold))
                     .foregroundStyle(Theme.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("\(work.artist.name) · \(work.title)")
+                Text(isWholeWork
+                     ? [work.artist.name, liveWork.form?.displayName].compactMap { $0 }.joined(separator: " · ")
+                     : "\(work.artist.name) · \(work.title)")
                     .font(.sans(13))
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(2)
@@ -99,9 +239,92 @@ struct PieceDetailView: View {
             if !wide || showsRightInfo {
                 stacked("Info") { infoContent(wide: wide) }
             }
-            stacked("Score") { scoreContent }
+            stacked("Score", trailing: { addFileButton }) { scoreContent }
             stacked("Sections", trailing: { addSectionButton }) { sectionsContent }
+            if liveWork.editions.count > 1 || !(livePiece.links ?? []).isEmpty {
+                PieceLinksSection(piece: livePiece, work: liveWork)
+            }
+            if showsLeitmotifs {
+                stacked("Leitmotifs", trailing: { addLeitmotifButton }) {
+                    PieceLeitmotifsContent(piece: livePiece, work: liveWork, editing: $occurrenceTarget) { seekToMs(Double($0)) }
+                }
+            }
             stacked("Analysis") { analysisContent }
+        }
+    }
+
+    // MARK: Leitmotifs
+
+    /// Screen music and opera get the section; so does any piece that already has tags.
+    private var showsLeitmotifs: Bool {
+        liveWork.workType.supportsLeitmotifs || liveWork.universeId != nil || !(livePiece.leitmotifs ?? []).isEmpty
+    }
+
+    private var isLoadedHere: Bool { audioManager.nowPlayingPiece?.id == livePiece.id }
+
+    /// Statements already tagged in this piece, per leitmotif.
+    private var pieceCounts: [UUID: Int] {
+        Dictionary(grouping: livePiece.leitmotifs ?? [], by: \.patternId).mapValues(\.count)
+    }
+
+    /// Opens the picker; the leitmotif chosen is tagged at the playhead as it was when this was pressed.
+    private func openLeitmotifPicker() {
+        pickerStartMs = isLoadedHere ? Int(audioManager.currentTime * 1000) : nil
+        showingLeitmotifPicker = true
+    }
+
+    private var addLeitmotifButton: some View {
+        Button { openLeitmotifPicker() } label: {
+            Label("Add", systemImage: "plus")
+                .font(.sans(14, .medium))
+                .foregroundStyle(Theme.accent)
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingLeitmotifPicker) {
+            LeitmotifPicker(work: liveWork, onPick: { leitmotif in
+                showingLeitmotifPicker = false
+                tag(leitmotif, atMs: pickerStartMs)
+            }, pieceCounts: pieceCounts)
+        }
+    }
+
+    /// While this piece is loaded in the player, the universe's leitmotifs become one-tap buttons.
+    @ViewBuilder
+    private var liveTagBar: some View {
+        if isLoadedHere, let universeId = liveWork.universeId {
+            let leitmotifs = dataProvider.leitmotifs(in: universeId)
+            if !leitmotifs.isEmpty {
+                LiveTagBar(leitmotifs: leitmotifs, pieceCounts: pieceCounts, onTag: { leitmotif in
+                    let now = Int(audioManager.currentTime * 1000)
+                    tag(leitmotif, atMs: max(0, now - Self.liveTagLeadMs))
+                }, onAddOther: { openLeitmotifPicker() })
+            }
+        }
+    }
+
+    /// Tags a leitmotif with just its time, and offers an Undo for a few seconds.
+    private func tag(_ leitmotif: MusicalPattern, atMs startMs: Int?) {
+        Task { @MainActor in
+            do {
+                let occurrence = try await dataProvider.tagLeitmotif(leitmotif, in: livePiece.id, atMs: startMs)
+                toast = TagToast(
+                    occurrence: occurrence,
+                    message: leitmotif.name + (startMs.map { " at \(LeitmotifTime.format($0))" } ?? "")
+                )
+            } catch {
+                dataProvider.report(error, while: "tag the leitmotif")
+            }
+        }
+    }
+
+    private func undo(_ toast: TagToast) {
+        Task { @MainActor in
+            do {
+                try await dataProvider.deleteOccurrence(toast.occurrence)
+                if self.toast?.id == toast.id { self.toast = nil }
+            } catch {
+                dataProvider.report(error, while: "undo the tag")
+            }
         }
     }
 
@@ -125,13 +348,25 @@ struct PieceDetailView: View {
 
     // MARK: Score
 
+    /// Opens the import sheet pinned to this piece, to attach more files (another instrument's score, audio…).
+    private var addFileButton: some View {
+        Button {
+            showingAddFiles = true
+        } label: {
+            Label("Add File", systemImage: "plus")
+                .font(.sans(14, .medium))
+                .foregroundStyle(Theme.accent)
+        }
+        .buttonStyle(.plain)
+    }
+
     @ViewBuilder
     private var scoreContent: some View {
         let files = livePiece.files ?? []
         if files.contains(where: { $0.sourceType != .audio }) {
             FileListSection(files: files, piece: livePiece, work: work)
         } else {
-            PieceEmptyState(text: "No score files yet. Import one from the Library.")
+            PieceEmptyState(text: "No score files yet. Tap Add File to attach one.")
         }
     }
 
@@ -392,6 +627,20 @@ struct PiecePlayer: View {
     private var isCurrent: Bool { audioManager.nowPlayingPiece?.id == piece.id }
     private var isPlaying: Bool { isCurrent && audioManager.isPlaying }
 
+    @State private var audioToDelete: File?
+
+    /// Right-click / long-press on the play button offers to delete the piece's audio file(s).
+    @ViewBuilder
+    private var audioMenu: some View {
+        let audioFiles = (piece.files ?? []).filter { $0.sourceType == .audio }
+        ForEach(audioFiles) { file in
+            Button(role: .destructive) { audioToDelete = file } label: {
+                Label(audioFiles.count > 1 ? "Delete \(file.storageURL?.lastPathComponent ?? "Audio File")" : "Delete Audio File",
+                      systemImage: "trash")
+            }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 14) {
             if isCurrent {
@@ -408,6 +657,7 @@ struct PiecePlayer: View {
                         .background(Theme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .contextMenu { audioMenu }
 
                 if let sections = piece.sections, !sections.isEmpty, let ms = piece.durationMS {
                     // Preview of the structure before pressing play.
@@ -417,6 +667,7 @@ struct PiecePlayer: View {
         }
         .padding(14)
         .cardSurface(cornerRadius: 14)
+        .confirmDeleteFile($audioToDelete)
     }
 
     @ViewBuilder
@@ -458,6 +709,7 @@ struct PiecePlayer: View {
                 Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: 46))
             }
+            .contextMenu { audioMenu }
             Button { skip(10) } label: { Image(systemName: "goforward.10") }
             SpeedMenuView(manager: audioManager)
         }
@@ -551,24 +803,13 @@ struct SectionTimeline: View {
 
 // MARK: - Progress
 
-/// The five study steps in order. Tap a step to mark it done or not done.
+/// The study steps in order (bass / guitar / guitar solo only for albums). Tap a step to mark it done or not done.
 struct PieceProgressStepper: View {
     let piece: Piece
+    let workType: WorkType?
     @Environment(DataProvider.self) private var dataProvider
 
-    private struct Step {
-        let label: String
-        let icon: String
-        let keyPath: WritableKeyPath<Piece, Bool>
-    }
-
-    private let steps = [
-        Step(label: "Listened", icon: "ear", keyPath: \.listened),
-        Step(label: "Score", icon: "book", keyPath: \.scoreRead),
-        Step(label: "Transcribed", icon: "list.clipboard", keyPath: \.transcribed),
-        Step(label: "Analyzed", icon: "chart.bar.doc.horizontal", keyPath: \.analyzed),
-        Step(label: "Played", icon: "guitars", keyPath: \.played),
-    ]
+    private var steps: [PieceStatusFilter] { PieceStatusFilter.applicable(to: workType) }
 
     private var doneCount: Int { steps.filter { piece[keyPath: $0.keyPath] }.count }
 
@@ -585,7 +826,7 @@ struct PieceProgressStepper: View {
             }
 
             HStack(alignment: .top, spacing: 0) {
-                ForEach(steps, id: \.label) { step in
+                ForEach(steps, id: \.self) { step in
                     let isOn = piece[keyPath: step.keyPath]
                     Button { toggle(step.keyPath, label: step.label) } label: {
                         VStack(spacing: 6) {
@@ -659,10 +900,12 @@ struct PieceEditSheet: View {
     @State private var language: String
     @State private var scene: String
     @State private var timecode: String
+    @State private var editionId: UUID
 
     init(piece: Piece, work: Work) {
         self.piece = piece
         self.work = work
+        _editionId = State(initialValue: piece.editionId)
         _title = State(initialValue: piece.title)
         _pieceNumber = State(initialValue: piece.pieceNumber.map(String.init) ?? "")
         _key = State(initialValue: piece.keySignature ?? "")
@@ -697,18 +940,23 @@ struct PieceEditSheet: View {
             Form {
                 SwiftUI.Section("General") {
                     TextField("Title", text: $title)
+                    if work.editions.count > 1 {
+                        Picker("Edition", selection: $editionId) {
+                            ForEach(work.editions) { Text($0.displayTitle).tag($0.id) }
+                        }
+                    }
                     TextField("Track number", text: $pieceNumber)
-                        .keyboardType(.numberPad)
+                        .inputKeyboard(.numberPad)
                     HStack {
                         Text("Duration")
                         Spacer()
                         TextField("min", text: $durationMin)
-                            .keyboardType(.numberPad)
+                            .inputKeyboard(.numberPad)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 56)
                         Text(":")
                         TextField("sec", text: $durationSec)
-                            .keyboardType(.numberPad)
+                            .inputKeyboard(.numberPad)
                             .frame(width: 56)
                     }
                 }
@@ -717,7 +965,7 @@ struct PieceEditSheet: View {
                     TextField("Key (e.g. E minor)", text: $key)
                     TextField("Mode (e.g. dorian)", text: $mode)
                     TextField("Tempo (BPM)", text: $tempo)
-                        .keyboardType(.decimalPad)
+                        .inputKeyboard(.decimalPad)
                     TextField("Time signature (e.g. 4/4)", text: $timeSignature)
                     TextField("Form (e.g. AABA)", text: $form)
                     TextField("Feel", text: $feel)
@@ -756,7 +1004,7 @@ struct PieceEditSheet: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Edit Piece")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(isSaving)
@@ -781,6 +1029,8 @@ struct PieceEditSheet: View {
         Task {
             do {
                 let update = PieceUpdate(
+                    // Only sent when the piece is moved to another edition.
+                    edition_id: editionId == piece.editionId ? nil : editionId,
                     title: title.trimmed,
                     piece_number: Int(pieceNumber.trimmed),
                     language: language.trimmedOrNil,

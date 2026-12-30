@@ -49,25 +49,36 @@ func buildSectionTrees(from sections: [Section]) -> [UUID: [Section]] {
 /// and pieces that carry their files, section tree, credits and resolved genre.
 func assembleWorks(
     works: [Work],
+    editions: [WorkEdition],
+    pieceLinks: [PieceLink],
     pieces: [Piece],
     files: [File],
     sections: [Section],
     workArtists: [WorkArtist],
     credits: [Credit],
-    genres: [GenreRow]
+    genres: [GenreRow],
+    leitmotifs: [PieceLeitmotif] = []
 ) -> [Work] {
     let genresById = Dictionary(uniqueKeysWithValues: genres.map { ($0.id, $0) })
     let filesByPiece = Dictionary(grouping: files, by: { $0.pieceId })
     let creditsByPiece = Dictionary(grouping: credits, by: { $0.pieceId })
+    let leitmotifsByPiece = Dictionary(grouping: leitmotifs, by: { $0.pieceId })
     let sectionsByPiece = buildSectionTrees(from: sections)
     let piecesByWork = Dictionary(grouping: pieces, by: { $0.workId })
     let artistsByWork = Dictionary(grouping: workArtists, by: { $0.workId })
+    let editionsByWork = Dictionary(grouping: editions, by: { $0.workId })
+    // A link shows on both of its pieces, so the cue also lists the album track it feeds.
+    var linksByPiece: [UUID: [PieceLink]] = [:]
+    for link in pieceLinks {
+        linksByPiece[link.pieceId, default: []].append(link)
+        linksByPiece[link.relatedPieceId, default: []].append(link)
+    }
 
     return works.map { work in
         var work = work
 
         work.pieces = (piecesByWork[work.id] ?? [])
-            .sorted { ($0.pieceNumber ?? 0) < ($1.pieceNumber ?? 0) }
+            .sorted(by: Piece.isInWorkOrder)
             .map { piece in
                 var piece = piece
                 let files = filesByPiece[piece.id] ?? []
@@ -78,10 +89,16 @@ func assembleWorks(
                 piece.files = files.isEmpty ? nil : files
                 piece.sections = sections.isEmpty ? nil : sections
                 piece.credits = credits.isEmpty ? nil : credits
+                let tagged = (leitmotifsByPiece[piece.id] ?? []).sorted(by: PieceLeitmotif.isInPieceOrder)
+                piece.leitmotifs = tagged.isEmpty ? nil : tagged
                 piece.genre = genre
                 piece.genreName = genreName
+                let links = linksByPiece[piece.id] ?? []
+                piece.links = links.isEmpty ? nil : links
                 return piece
             }
+
+        work.editions = (editionsByWork[work.id] ?? []).sorted(by: WorkEdition.isInWorkOrder)
 
         work.artists = (artistsByWork[work.id] ?? []).sorted { $0.orderIndex < $1.orderIndex }
         return work

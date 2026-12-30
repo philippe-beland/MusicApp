@@ -100,7 +100,7 @@ services/api/
 │   │   └── models/
 │   │       ├── metadata/
 │   │       │   ├── artist.py           # Artist (person, ensemble, alias)
-│   │       │   ├── work.py             # Work (album, symphony, soundtrack…)
+│   │       │   ├── work.py             # Work (album, multi-movement, soundtrack…)
 │   │       │   ├── work_artist.py      # Work ↔ Artist join with role
 │   │       │   ├── piece.py            # Piece (track, movement)
 │   │       │   ├── credit.py           # Per-piece personnel credit

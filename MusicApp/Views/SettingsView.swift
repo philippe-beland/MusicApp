@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(DataProvider.self) private var dataProvider
     @State private var isRefreshing = false
     @State private var showScoreSpike = false
+    @State private var showNameReview = false
 
     private var pieces: [Piece] {
         dataProvider.works.flatMap(\.pieces)
@@ -32,6 +33,14 @@ struct SettingsView: View {
                         SettingsValueRow(title: "Owned", value: "\(ownedCount)")
                     }
                     .cardSurface(cornerRadius: 10)
+
+                    let unreviewed = ArtistNameReview.needsReview(dataProvider.artists).count
+                    if unreviewed > 0 {
+                        SettingsActionRow(title: "Review artist names (\(unreviewed))") {
+                            showNameReview = true
+                        }
+                        .cardSurface(cornerRadius: 10)
+                    }
 
                     // TEMPORARY: swift-sheet-music spike (remove after Phase 0)
                     SettingsActionRow(title: "Score Spike (MusicXML / MuseScore)") {
@@ -61,8 +70,8 @@ struct SettingsView: View {
                 .padding(.bottom, 24)
             }
             .background(Theme.background.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .fullScreenCover(isPresented: $showScoreSpike) {
+            .hidesNavigationBar()
+            .fullScreenCoverOrSheet(isPresented: $showScoreSpike) {
                 ScoreSpikeView()
                     .overlay(alignment: .topLeading) {
                         Button("Close") { showScoreSpike = false }

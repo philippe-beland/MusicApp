@@ -27,9 +27,9 @@ struct LoginView: View {
                 VStack(spacing: 16) {
                     TextField("Email", text: $email)
                         .textContentType(.emailAddress)
-                        .keyboardType(.emailAddress)
+                        .inputKeyboard(.emailAddress)
                         .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
+                        .neverAutocapitalize()
                         .padding()
                         .background(.fill.tertiary)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -64,7 +64,7 @@ struct LoginView: View {
 
                 Spacer()
             }
-            .navigationBarHidden(true)
+            .hidesNavigationBar()
         }
     }
 }

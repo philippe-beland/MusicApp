@@ -10,11 +10,31 @@ from src.core.models.metadata.work_artist import WorkArtist, WorkArtistRole
 
 
 class WorkType(StrEnum):
-    ALBUM      = "album"
+    """How a work behaves in the app (not what the music is; see WorkForm)."""
+    ALBUM           = "album"
+    MULTI_MOVEMENT  = "multi_movement"
+    SINGLE_MOVEMENT = "single_movement"
+    SOUNDTRACK      = "soundtrack"
+    OPERA           = "opera"
+    OTHER           = "other"
+
+
+class WorkForm(StrEnum):
+    """Musical form of a classical work (optional, independent of WorkType)."""
     SYMPHONY   = "symphony"
+    CONCERTO   = "concerto"
+    SONATA     = "sonata"
     SUITE      = "suite"
-    SOUNDTRACK = "soundtrack"
-    OPERA      = "opera"
+    CHAMBER    = "chamber"
+    TONE_POEM  = "tone_poem"
+    OVERTURE   = "overture"
+    PRELUDE    = "prelude"
+    ETUDE      = "etude"
+    VARIATIONS = "variations"
+    FUGUE      = "fugue"
+    MASS       = "mass"
+    SONG_CYCLE = "song_cycle"
+    BALLET     = "ballet"
     OTHER      = "other"
 
 
@@ -28,6 +48,7 @@ class Work(BaseModel):
     # Metadata
     title: str
     work_type: Optional[WorkType] = None
+    form: Optional[WorkForm] = None
     country: Optional[str] = None
     release_date: Optional[datetime] = None
 
@@ -67,6 +88,7 @@ class Work(BaseModel):
             "qobuz_id": self.qobuz_id,
             "title": self.title,
             "work_type": self.work_type.value if self.work_type else None,
+            "form": self.form.value if self.form else None,
             "country": self.country,
             "release_date": self.release_date,
             "opus": self.opus,
@@ -92,6 +114,7 @@ class Work(BaseModel):
             qobuz_id=record.get("qobuz_id"),
             title=record["title"],
             work_type=WorkType(record["work_type"]) if record.get("work_type") else None,
+            form=WorkForm(record["form"]) if record.get("form") else None,
             country=record.get("country"),
             release_date=record.get("release_date"),
             opus=record.get("opus"),

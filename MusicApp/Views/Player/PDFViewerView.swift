@@ -1,13 +1,15 @@
 import SwiftUI
 import PDFKit
-import WebKit
+#if os(iOS)
+import PencilKit
+#endif
 
 struct PDFViewerView: View {
     let url: URL
     var title: String = "Score"
     /// Open on the last page (used when arriving from the next piece).
     var startAtEnd: Bool = false
-    /// Title of the adjacent piece, shown on the edge page. `nil` means no neighbour.
+    /// Title of the adjacent piece. `nil` means no neighbour (kept for the caller's API).
     var previousTitle: String? = nil
     var nextTitle: String? = nil
     var onPrevious: (() -> Void)? = nil
@@ -18,10 +20,8 @@ struct PDFViewerView: View {
     @State private var errorMessage: String?
     @State private var currentPage = 0
     @State private var pageCount = 0
-
-    /// Tags for the edge pages placed before the first / after the last page.
-    private var previousEdgeTag: Int { -1 }
-    private var nextEdgeTag: Int { pageCount }
+    /// Spike: Apple Pencil drawing on top of the pages (iOS only, kept in memory, not saved).
+    @State private var isAnnotating = false
 
     private var hasPrevious: Bool { previousTitle != nil && onPrevious != nil }
     private var hasNext: Bool { nextTitle != nil && onNext != nil }
@@ -32,29 +32,13 @@ struct PDFViewerView: View {
                 ProgressView("Loading PDF...")
             } else if let doc = pdfDocument {
                 ZStack(alignment: .bottom) {
-                    TabView(selection: $currentPage) {
-                        if let previousTitle, hasPrevious {
-                            EdgePageView(direction: .previous, title: previousTitle)
-                                .tag(previousEdgeTag)
-                        }
-                        ForEach(0..<pageCount, id: \.self) { index in
-                            PDFPageView(document: doc, pageIndex: index)
-                                .tag(index)
-                        }
-                        if let nextTitle, hasNext {
-                            EdgePageView(direction: .next, title: nextTitle)
-                                .tag(nextEdgeTag)
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .onChange(of: currentPage) { _, newValue in
-                        // Swiping onto an edge page moves to the adjacent piece.
-                        if newValue == previousEdgeTag, hasPrevious {
-                            onPrevious?()
-                        } else if newValue == nextEdgeTag, hasNext {
-                            onNext?()
-                        }
-                    }
+                    NativePDFView(
+                        document: doc,
+                        currentPage: $currentPage,
+                        onPrevious: hasPrevious ? onPrevious : nil,
+                        onNext: hasNext ? onNext : nil,
+                        isAnnotating: isAnnotating
+                    )
                     .overlay {
                         HStack(spacing: 0) {
                             Button("") {
@@ -89,6 +73,18 @@ struct PDFViewerView: View {
                             .padding(.bottom, 8)
                     }
                 }
+                #if os(iOS)
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            isAnnotating.toggle()
+                        } label: {
+                            Image(systemName: isAnnotating ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle")
+                        }
+                        .accessibilityLabel(isAnnotating ? "Stop annotating" : "Annotate")
+                    }
+                }
+                #endif
             } else {
                 ContentUnavailableView(
                     "Could not load PDF",
@@ -98,7 +94,7 @@ struct PDFViewerView: View {
             }
         }
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inline)
         .task(id: url) { await loadPDF() }
     }
 
@@ -122,63 +118,216 @@ struct PDFViewerView: View {
     }
 }
 
-/// Placeholder page shown past the first/last page, announcing the adjacent piece.
-private struct EdgePageView: View {
-    enum Direction { case previous, next }
-
-    let direction: Direction
-    let title: String
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: direction == .next ? "chevron.right.circle" : "chevron.left.circle")
-                .font(.largeTitle)
-                .foregroundStyle(.secondary)
-            Text(direction == .next ? "Next" : "Previous")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.headline)
-                .multilineTextAlignment(.center)
-            ProgressView()
-        }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-/// Renders a single PDF page as an image to avoid PDFKit Metal crashes.
-struct PDFPageView: View {
+#if os(iOS)
+/// System `PDFView` wrapper: one page at a time, horizontal paging, pinch to zoom.
+private struct NativePDFView: UIViewRepresentable {
     let document: PDFDocument
-    let pageIndex: Int
+    @Binding var currentPage: Int
+    /// Called when the reader swipes past the first / last page. `nil` means no neighbouring piece.
+    var onPrevious: (() -> Void)?
+    var onNext: (() -> Void)?
+    /// Whether the Apple Pencil draws on the pages (spike: drawings stay in memory).
+    var isAnnotating: Bool = false
 
-    var body: some View {
-        GeometryReader { geo in
-            if let image = renderPage(size: geo.size) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    func makeCoordinator() -> Coordinator { Coordinator(currentPage: $currentPage, document: document) }
+
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePage
+        view.displayDirection = .horizontal
+        view.usePageViewController(true)
+        // Per-page drawing canvases; set before the document so the first page gets its overlay.
+        view.pageOverlayViewProvider = context.coordinator
+        view.document = document
+        if let page = document.page(at: currentPage) { view.go(to: page) }
+        NotificationCenter.default.addObserver(
+            context.coordinator, selector: #selector(Coordinator.pageChanged(_:)),
+            name: .PDFViewPageChanged, object: view
+        )
+        // Observes swipes alongside PDFView's own gestures (it never consumes them).
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = context.coordinator
+        pan.cancelsTouchesInView = false
+        // Fingers only: Pencil strokes must not count as a swipe to the next piece.
+        pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func updateUIView(_ view: PDFView, context: Context) {
+        context.coordinator.currentPage = $currentPage
+        context.coordinator.onPrevious = onPrevious
+        context.coordinator.onNext = onNext
+        context.coordinator.setAnnotating(isAnnotating, in: view)
+        if let page = document.page(at: currentPage), view.currentPage != page {
+            view.go(to: page)
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate, PDFPageOverlayViewProvider, PKCanvasViewDelegate {
+        var currentPage: Binding<Int>
+        var onPrevious: (() -> Void)?
+        var onNext: (() -> Void)?
+        /// Edge state captured when the swipe starts, so a swipe that merely turns onto the
+        /// first/last page isn't mistaken for a swipe past it.
+        private var startedOnFirstPage = false
+        private var startedOnLastPage = false
+
+        // MARK: Annotation spike (in memory only)
+
+        private let document: PDFDocument
+        private var isAnnotating = false
+        /// Drawings by page index; PDFKit recycles the canvases, so this is the source of truth.
+        private var drawings: [Int: PKDrawing] = [:]
+        /// Canvases currently on screen, by page index (also stored in each canvas's `tag`).
+        private var canvases: [Int: PKCanvasView] = [:]
+        private let toolPicker = PKToolPicker()
+
+        init(currentPage: Binding<Int>, document: PDFDocument) {
+            self.currentPage = currentPage
+            self.document = document
+        }
+
+        func setAnnotating(_ on: Bool, in view: PDFView) {
+            guard on != isAnnotating else { return }
+            isAnnotating = on
+            for canvas in canvases.values { canvas.isUserInteractionEnabled = on }
+            if on {
+                if let page = view.currentPage, let canvas = canvases[document.index(for: page)] {
+                    attachToolPicker(to: canvas)
+                }
+            } else {
+                for canvas in canvases.values {
+                    toolPicker.setVisible(false, forFirstResponder: canvas)
+                    canvas.resignFirstResponder()
+                }
             }
         }
-    }
 
-    private func renderPage(size: CGSize) -> UIImage? {
-        guard let page = document.page(at: pageIndex) else { return nil }
-        let pageRect = page.bounds(for: .mediaBox)
+        private func attachToolPicker(to canvas: PKCanvasView) {
+            toolPicker.addObserver(canvas)
+            toolPicker.setVisible(true, forFirstResponder: canvas)
+            // The canvas may not be in a window yet when PDFKit hands it over.
+            Task { @MainActor in canvas.becomeFirstResponder() }
+        }
 
-        let scale = min(size.width / pageRect.width, size.height / pageRect.height)
-        let renderSize = CGSize(width: pageRect.width * scale, height: pageRect.height * scale)
+        // MARK: PDFPageOverlayViewProvider
 
-        let renderer = UIGraphicsImageRenderer(size: renderSize)
-        return renderer.image { ctx in
-            UIColor.white.setFill()
-            ctx.fill(CGRect(origin: .zero, size: renderSize))
+        func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
+            let index = document.index(for: page)
+            let canvas = PKCanvasView()
+            canvas.tag = index
+            canvas.drawing = drawings[index] ?? PKDrawing()
+            canvas.drawingPolicy = .pencilOnly   // fingers keep paging, zooming and tapping
+            canvas.backgroundColor = .clear
+            canvas.isOpaque = false
+            canvas.isScrollEnabled = false
+            canvas.isUserInteractionEnabled = isAnnotating
+            canvas.delegate = self
+            canvases[index] = canvas
+            return canvas
+        }
 
-            ctx.cgContext.translateBy(x: 0, y: renderSize.height)
-            ctx.cgContext.scaleBy(x: scale, y: -scale)
+        func pdfView(_ pdfView: PDFView, willDisplayOverlayView overlayView: UIView, for page: PDFPage) {
+            guard isAnnotating, let canvas = overlayView as? PKCanvasView else { return }
+            attachToolPicker(to: canvas)
+        }
 
-            page.draw(with: .mediaBox, to: ctx.cgContext)
+        func pdfView(_ pdfView: PDFView, willEndDisplayingOverlayView overlayView: UIView, for page: PDFPage) {
+            guard let canvas = overlayView as? PKCanvasView else { return }
+            drawings[canvas.tag] = canvas.drawing
+            toolPicker.removeObserver(canvas)
+            canvases[canvas.tag] = nil
+        }
+
+        // MARK: PKCanvasViewDelegate
+
+        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            drawings[canvasView.tag] = canvasView.drawing
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool { true }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard let view = pan.view as? PDFView, let doc = view.document else { return }
+            switch pan.state {
+            case .began:
+                let index = view.currentPage.map { doc.index(for: $0) } ?? 0
+                startedOnFirstPage = index == 0
+                startedOnLastPage = index == doc.pageCount - 1
+            case .ended:
+                // Zoomed in: the swipe pans the page, it isn't a page turn.
+                guard abs(view.scaleFactor - view.scaleFactorForSizeToFit) < 0.01 else { return }
+                let t = pan.translation(in: view)
+                let v = pan.velocity(in: view)
+                // Mostly horizontal, and either long enough or fast enough to be deliberate.
+                guard abs(t.x) > 2 * abs(t.y), abs(t.x) > 80 || abs(v.x) > 600 else { return }
+                if t.x < 0, startedOnLastPage {
+                    onNext?()
+                } else if t.x > 0, startedOnFirstPage {
+                    onPrevious?()
+                }
+            default:
+                break
+            }
+        }
+
+        @objc func pageChanged(_ notification: Notification) {
+            guard let view = notification.object as? PDFView,
+                  let page = view.currentPage, let doc = view.document else { return }
+            let index = doc.index(for: page)
+            if index != currentPage.wrappedValue { currentPage.wrappedValue = index }
         }
     }
 }
+#else
+/// System `PDFView` wrapper for macOS. Moving to the neighbouring piece uses the arrow keys
+/// handled by `PDFViewerView` (there is no swipe gesture here).
+private struct NativePDFView: NSViewRepresentable {
+    let document: PDFDocument
+    @Binding var currentPage: Int
+    var onPrevious: (() -> Void)?
+    var onNext: (() -> Void)?
+    /// Not supported on macOS yet (the annotation spike is iPad only).
+    var isAnnotating: Bool = false
+
+    func makeCoordinator() -> Coordinator { Coordinator(currentPage: $currentPage) }
+
+    func makeNSView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.displayMode = .singlePage
+        view.displayDirection = .horizontal
+        view.document = document
+        if let page = document.page(at: currentPage) { view.go(to: page) }
+        NotificationCenter.default.addObserver(
+            context.coordinator, selector: #selector(Coordinator.pageChanged(_:)),
+            name: .PDFViewPageChanged, object: view
+        )
+        return view
+    }
+
+    func updateNSView(_ view: PDFView, context: Context) {
+        context.coordinator.currentPage = $currentPage
+        if let page = document.page(at: currentPage), view.currentPage != page {
+            view.go(to: page)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var currentPage: Binding<Int>
+        init(currentPage: Binding<Int>) { self.currentPage = currentPage }
+
+        @objc func pageChanged(_ notification: Notification) {
+            guard let view = notification.object as? PDFView,
+                  let page = view.currentPage, let doc = view.document else { return }
+            let index = doc.index(for: page)
+            if index != currentPage.wrappedValue { currentPage.wrappedValue = index }
+        }
+    }
+}
+#endif
